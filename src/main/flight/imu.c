@@ -40,6 +40,8 @@
 
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
+#include "flight/tailsitter.h"
+#include "pg/tailsitter.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "fc/rc.h"
@@ -103,6 +105,9 @@ static vector2_t north_ef;
 
 #if defined(USE_ACC)
 STATIC_UNIT_TESTED bool attitudeIsEstablished = false;
+#if ENABLE_TAILSITTER
+static timeUs_t attitudeSampleUs;
+#endif
 #endif // USE_ACC
 
 // quaternion of sensor frame relative to earth frame
@@ -830,6 +835,12 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     float cogErr = 0;
 #if defined(USE_GPS)
     if (sensors(SENSOR_GPS)
+#if ENABLE_TAILSITTER
+        // Course represents the nose only in forward flight. Check measured pitch as
+        // well as mode: a tailsitter can already be standing on its tail before arming.
+        && (!tailsitterConfig()->enabled || !isFixedWing()
+            || (!tailsitterActive() && fabsf(rMat.m[NWU_U][X]) < 0.70710678f))
+#endif
         && STATE(GPS_FIX) && gpsSol.numSat > GPS_MIN_SAT_COUNT) {
         static bool gpsHeadingInitialized = false;  // TODO - this really should relate to whether or not the imu is oriented
 
@@ -872,7 +883,12 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     if (isFixedWing()) {
         const vector3_t gyroRadS = {{ DEGREES_TO_RADIANS(gyroAverage[X]), DEGREES_TO_RADIANS(gyroAverage[Y]), DEGREES_TO_RADIANS(gyroAverage[Z]) }};
         accWing = acc.accADC;
-        imuRemoveCentripetalAcc(&accWing, &gyroRadS, imuWingForwardSpeed(currentTimeUs, dt, &gyroRadS));
+        float forwardSpeed = imuWingForwardSpeed(currentTimeUs, dt, &gyroRadS);
+#if ENABLE_TAILSITTER
+        // The cruise model assumes velocity along body X. In hover that axis points up.
+        forwardSpeed *= tailsitterForwardFlightWeight();
+#endif
+        imuRemoveCentripetalAcc(&accWing, &gyroRadS, forwardSpeed);
         accAdc = &accWing;
         accMagnitude = vector3Norm(&accWing) * acc.dev.acc_1G_rec;
     }
@@ -886,6 +902,9 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
                         imuCalcKpGain(currentTimeUs, useAcc, gyroAverage));
 
     imuUpdateEulerAngles();
+#if ENABLE_TAILSITTER
+    attitudeSampleUs = currentTimeUs;
+#endif
 }
 
 #endif
@@ -925,6 +944,9 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
         int throttleAngleCorrection = 0;
         if (throttleAngleValue
             && (FLIGHT_MODE(ANGLE_MODE | HORIZON_MODE))
+#if ENABLE_TAILSITTER
+            && !tailsitterActive()
+#endif
             && ARMING_FLAG(ARMED)) {
             throttleAngleCorrection = calculateThrottleAngleCorrection();
         }
@@ -986,6 +1008,9 @@ void imuSetAttitudeQuat(float w, float x, float y, float z)
     attitudeIsEstablished = true;
 
     imuUpdateEulerAngles();
+#if ENABLE_TAILSITTER
+    attitudeSampleUs = micros();
+#endif
 
     IMU_UNLOCK;
 }
@@ -1052,6 +1077,15 @@ void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v)
     v->y = y;
     v->z = z;
 }
+
+#if ENABLE_TAILSITTER
+bool imuAttitudeIsFresh(timeUs_t now)
+{
+    // A sample can arrive just after the scheduler timestamps the task.
+    const timeDelta_t age = cmpTimeUs(now, attitudeSampleUs);
+    return attitudeIsEstablished && age >= -2000 && age <= 100000;
+}
+#endif
 
 bool isUpright(void)
 {

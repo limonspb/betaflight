@@ -109,6 +109,7 @@
 #include "pg/pinio.h"
 #include "pg/piniobox.h"
 #include "pg/launch_wing.h"
+#include "pg/tailsitter.h"
 #include "pg/pos_hold.h"
 #include "pg/rx.h"
 #include "pg/rx_pwm.h"
@@ -1294,6 +1295,21 @@ const clivalue_t valueTable[] = {
     { "launch_abort_angle",         VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 90 }, PG_LAUNCH_WING_CONFIG, offsetof(launchWingConfig_t, abortAngleDeg) },
 #endif // USE_WING && USE_LAUNCH_WING
 
+#if ENABLE_TAILSITTER
+    { PARAM_NAME_TAILSITTER_ENABLED, VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, enabled) },
+    { PARAM_NAME_TAILSITTER_THRUST_TRIM, VAR_INT8 | MASTER_VALUE, .config.minmax = { TAILSITTER_THRUST_TRIM_MIN, TAILSITTER_THRUST_TRIM_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, thrustTrimDeg) },
+    { PARAM_NAME_TAILSITTER_HOVER_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_HOVER_ANGLE_MIN, TAILSITTER_HOVER_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, hoverAngleDeg) },
+    { PARAM_NAME_TAILSITTER_RATE_TO_HOVER, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_HOVER_MIN, TAILSITTER_RATE_TO_HOVER_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToHover) },
+    { PARAM_NAME_TAILSITTER_RATE_TO_CRUISE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_CRUISE_MIN, TAILSITTER_RATE_TO_CRUISE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToCruise) },
+    { PARAM_NAME_TAILSITTER_HANDOFF_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_HANDOFF_ANGLE_MIN, TAILSITTER_HANDOFF_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, handoffAngleDeg) },
+    { PARAM_NAME_TAILSITTER_MIN_THROTTLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_MIN_THROTTLE_MIN, TAILSITTER_MIN_THROTTLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, minThrottlePercent) },
+    { PARAM_NAME_TAILSITTER_MIN_AIRSPEED, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_MIN_AIRSPEED_MIN, TAILSITTER_MIN_AIRSPEED_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, minAirspeedMs) },
+    { PARAM_NAME_TAILSITTER_TIMEOUT, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_TIMEOUT_MIN, TAILSITTER_TIMEOUT_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, timeoutSeconds) },
+#if ENABLE_RESCUE_PLAN
+    { PARAM_NAME_TAILSITTER_RTH_VERTICAL, VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rthVertical) },
+#endif
+#endif
+
 #ifdef USE_WING
 // PG_AUTOPILOT_WING
     { PARAM_NAME_AP_WING_CRUISE_THROTTLE,   VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 100 }, PG_AUTOPILOT_WING, offsetof(autopilotWingConfig_t, cruiseThrottle) },
@@ -2202,7 +2218,11 @@ const clivalue_t valueTable[] = {
 // PG_AUTOPILOT
 #ifndef USE_WING
     { PARAM_NAME_AP_LANDING_ALTITUDE_M,  VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 5, 200 },     PG_AUTOPILOT, offsetof(autopilotConfig_t, landingAltitudeM) },
+#endif
+#if !defined(USE_WING) || ENABLE_TAILSITTER
     { PARAM_NAME_AP_HOVER_THROTTLE,      VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, AUTOPILOT_HOVER_THROTTLE_MAX }, PG_AUTOPILOT, offsetof(autopilotConfig_t, hoverThrottle) },
+#endif
+#ifndef USE_WING
     { PARAM_NAME_AP_THROTTLE_MIN,        VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { AUTOPILOT_THROTTLE_MIN_MIN, AUTOPILOT_THROTTLE_MIN_MAX }, PG_AUTOPILOT, offsetof(autopilotConfig_t, throttleMin) },
     { PARAM_NAME_AP_THROTTLE_MAX,        VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { AUTOPILOT_THROTTLE_MAX_MIN, AUTOPILOT_THROTTLE_MAX_MAX }, PG_AUTOPILOT, offsetof(autopilotConfig_t, throttleMax) },
     { PARAM_NAME_AP_ALTITUDE_P,          VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, AUTOPILOT_PID_GAIN_MAX }, PG_AUTOPILOT, offsetof(autopilotConfig_t, altitudeP) },

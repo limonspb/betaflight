@@ -371,3 +371,16 @@
 #define PARAM_NAME_TRANSPONDER_PROVIDER "transponder_provider"
 #define PARAM_NAME_TRANSPONDER_DATA "transponder_data"
 #endif
+
+#if ENABLE_TAILSITTER
+#define PARAM_NAME_TAILSITTER_ENABLED "tailsitter_enabled"
+#define PARAM_NAME_TAILSITTER_THRUST_TRIM "tailsitter_thrust_trim"
+#define PARAM_NAME_TAILSITTER_HOVER_ANGLE "tailsitter_hover_angle"
+#define PARAM_NAME_TAILSITTER_RATE_TO_HOVER "tailsitter_rate_to_hover"
+#define PARAM_NAME_TAILSITTER_RATE_TO_CRUISE "tailsitter_rate_to_cruise"
+#define PARAM_NAME_TAILSITTER_HANDOFF_ANGLE "tailsitter_handoff_angle"
+#define PARAM_NAME_TAILSITTER_MIN_THROTTLE "tailsitter_min_throttle"
+#define PARAM_NAME_TAILSITTER_MIN_AIRSPEED "tailsitter_min_airspeed"
+#define PARAM_NAME_TAILSITTER_TIMEOUT "tailsitter_timeout"
+#define PARAM_NAME_TAILSITTER_RTH_VERTICAL "tailsitter_rth_vertical"
+#endif

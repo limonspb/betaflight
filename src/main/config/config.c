@@ -77,6 +77,7 @@
 #include "pg/gyrodev.h"
 #include "pg/motor.h"
 #include "pg/pg.h"
+#include "pg/tailsitter.h"
 #include "pg/pg_ids.h"
 #include "pg/rx.h"
 #include "pg/rx_spi.h"
@@ -217,6 +218,9 @@ static void validateAndFixRatesSettings(void)
 
 static void validateAndFixConfig(void)
 {
+#if ENABLE_TAILSITTER
+    validateTailsitterConfig();
+#endif
 #if !defined(USE_QUAD_MIXER_ONLY)
     // Reset unsupported mixer mode to default.
     // This check will be gone when motor/servo mixers are loaded dynamically

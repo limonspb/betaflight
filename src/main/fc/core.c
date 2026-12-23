@@ -80,6 +80,7 @@
 #endif
 
 #include "flight/imu.h"
+#include "flight/tailsitter.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/position.h"
@@ -473,7 +474,13 @@ if (crashFlipModeActive) {
             unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
         }
 
-        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
+        bool badArmingAngle = !isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP);
+#if ENABLE_TAILSITTER
+        if (tailsitterHoverRequested()) {
+            badArmingAngle = !tailsitterCanArm(micros());
+        }
+#endif
+        if (badArmingAngle) {
             setArmingDisabled(ARMING_DISABLED_ANGLE);
         } else {
             unsetArmingDisabled(ARMING_DISABLED_ANGLE);

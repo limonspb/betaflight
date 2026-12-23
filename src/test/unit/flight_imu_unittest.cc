@@ -43,6 +43,8 @@ extern "C" {
     #include "fc/rc.h"
 
     #include "flight/imu.h"
+    #include "flight/tailsitter.h"
+    #include "pg/tailsitter.h"
     #include "flight/mixer.h"
     #include "flight/pid.h"
     #include "flight/position.h"
@@ -436,6 +438,10 @@ static CoordinatedTurn coordinatedTurn(float bankDeg, float speedMs)
 }
 
 static bool testIsFixedWing;
+static bool testCompassReady = true;
+#if ENABLE_TAILSITTER
+static bool testTailsitterActive;
+#endif
 static bool testGpsNewData;
 static uint32_t testSensors = SENSOR_ACC;
 static float testGyroDps[XYZ_AXIS_COUNT];
@@ -546,6 +552,64 @@ protected:
         EXPECT_NEAR(expectedHeadingChangeDeg, headingChangeDeg, 0.1f * expectedHeadingChangeDeg);
     }
 };
+
+#if ENABLE_TAILSITTER
+TEST_F(CoordinatedTurnTest, TailsitterUsesGpsCourseOnlyInForwardFlight)
+{
+    const bool savedHeading = canUseGPSHeading;
+    testCompassReady = false;
+    tailsitterConfigMutable()->enabled = true;
+    canUseGPSHeading = false;
+    gpsSol.groundCourse = 900;
+    gpsSol.groundSpeed = 1200;
+
+    const auto setPitch = [](float angleDeg) {
+        quaternion_from_axis_angle(&q, DEGREES_TO_RADIANS(-angleDeg), 0, 1, 0);
+        imuComputeRotationMatrix();
+        imuUpdateEulerAngles();
+        for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
+            acc.accADC.v[i] = rMat.m[NWU_U][i] * acc.dev.acc_1G;
+        }
+        acc.accMagnitude = 1.0f;
+    };
+    const auto coast = []() {
+        for (int i = 0; i < 500; i++) {
+            timeUs += 10000;
+            imuUpdateAttitude(timeUs);
+        }
+    };
+
+    // A lateral GPS track must not align yaw to the track, even before hover is selected.
+    setPitch(80);
+    coast();
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][Z], 0.01f);
+    EXPECT_FALSE(canUseGPSHeading);
+
+    // As the nose approaches level during the transition, the track can still be sideways.
+    testTailsitterActive = true;
+    setPitch(0);
+    coast();
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][X], 0.01f);
+    gpsSol.groundCourse = 0;
+    coast();
+    EXPECT_FALSE(canUseGPSHeading);
+
+    // Once cruise is established, an aligned track can qualify the heading again.
+    testTailsitterActive = false;
+    coast();
+    EXPECT_TRUE(canUseGPSHeading);
+    testTailsitterActive = true;
+    gpsSol.groundCourse = 900;
+    coast();
+    EXPECT_TRUE(canUseGPSHeading);
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][X], 0.01f);
+
+    testCompassReady = true;
+    testTailsitterActive = false;
+    tailsitterConfigMutable()->enabled = false;
+    canUseGPSHeading = savedHeading;
+}
+#endif
 
 TEST_F(CoordinatedTurnTest, WingHoldsTheBankOnGpsSpeed)
 {
@@ -780,7 +844,7 @@ extern "C" {
     uint32_t millis(void) { return 0; }
     uint32_t micros(void) { return 0; }
 
-    bool compassEnabledAndCalibrated(void) { return true; }
+    bool compassEnabledAndCalibrated(void) { return testCompassReady; }
     bool baroIsCalibrated(void) { return true; }
     void performBaroCalibrationCycle(void) {}
     float baroCalculateAltitude(void) { return 0; }
@@ -789,6 +853,11 @@ extern "C" {
     void mixerSetThrottleAngleCorrection(int) {};
     bool gpsRescueIsRunning(void) { return false; }
     bool isFixedWing(void) { return testIsFixedWing; }
+#if ENABLE_TAILSITTER
+    tailsitterConfig_t tailsitterConfig_System;
+    bool tailsitterActive(void) { return testTailsitterActive; }
+    float tailsitterForwardFlightWeight(void) { return testTailsitterActive ? 0.0f : 1.0f; }
+#endif
     void pinioBoxTaskControl(void) {}
     void schedulerIgnoreTaskExecTime(void) {}
     void schedulerIgnoreTaskStateTime(void) {}

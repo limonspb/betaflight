@@ -42,6 +42,14 @@
 #include "flight/position.h"
 #include "flight/position_estimator.h"
 #include "flight/position_nav.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter.h"
+#include "flight/tailsitter_nav.h"
+#include "pg/tailsitter.h"
+#if ENABLE_FLIGHT_PLAN
+#include "flight/tailsitter_plan.h"
+#endif
+#endif
 #include "rx/rx.h"
 #include "scheduler/scheduler.h"
 #include "sensors/gyro.h"
@@ -210,6 +218,9 @@ bool autopilotWingMotorStopRequested(void)
 
 void resetAltitudeControl(void)
 {
+#if ENABLE_TAILSITTER
+    tailsitterNavReset();
+#endif
     wingVert.engaged = false;
     wingVert.integralDeg = 0.0f;
     wingVert.turnPitchRateDps = 0.0f;
@@ -273,6 +284,54 @@ float autopilotWingAttitudePitchDeg(void)
     return -(attitude.values.pitch - currentPidProfile->angle_pitch_offset) / 10.0f;
 }
 
+#if ENABLE_TAILSITTER
+// Use the same loiter centre in both configurations. Position control still
+// owns the centre and recaptures it when the roll stick is released.
+static bool verticalNavigation(timeUs_t now, float altitudeM, float climbMps)
+{
+    if (!tailsitterConfig()->enabled || !isFixedWing()) {
+        return false;
+    }
+    bool hover = tailsitterHoverRequested();
+    float leanScale = 1.0f;
+    bool holdXY = FLIGHT_MODE(POS_HOLD_MODE) && wingLat.hasCentre && !wingLat.sticksActive;
+    vector2_t targetM = {{wingLat.centreCm.x * 0.01f, wingLat.centreCm.y * 0.01f}};
+    if (FLIGHT_MODE(AUTOPILOT_MODE)) {
+#if ENABLE_FLIGHT_PLAN
+        if (!tailsitterPlanTarget(&hover, &targetM, &altitudeM, &climbMps)) {
+            tailsitterNavReset();
+            return false;
+        }
+        holdXY = true;
+        leanScale = tailsitterPlanLeanScale();
+#else
+        return false;
+#endif
+    } else if ((!hover && !tailsitterActive()) || !FLIGHT_MODE(ALT_HOLD_MODE) || FLIGHT_MODE(FAILSAFE_MODE)) {
+        tailsitterNavReset();
+        return false;
+    }
+
+    float throttle;
+    if (!tailsitterNavUpdate(now, hover, holdXY, leanScale, targetM, altitudeM, climbMps, &throttle)) {
+        return false;
+    }
+#if ENABLE_FLIGHT_PLAN
+    if (FLIGHT_MODE(AUTOPILOT_MODE) && tailsitterPlanSupported()) {
+        throttle = 0.0f;
+    }
+#endif
+    wingVert.throttle = throttle;
+    wingVert.turnPitchRateDps = 0;
+    wingVert.integralDeg = 0;
+    wingVert.pitchDeg = 0;
+    wingVert.engaged = true;
+    wingVert.lastRunUs = now;
+    autopilotAngle[AI_PITCH] = 0;
+    return true;
+}
+#endif
+
 void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS)
 {
     const autopilotWingConfig_t *cfg = autopilotWingConfig();
@@ -280,6 +339,11 @@ void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targ
     currentLimits(&limits);
     const float dtS = US_TO_INTERVAL(taskIntervalUs);
     const timeUs_t nowUs = micros();
+#if ENABLE_TAILSITTER
+    if (verticalNavigation(nowUs, targetAltitudeCm * 0.01f, targetAltitudeVelCmS * 0.01f)) {
+        return;
+    }
+#endif
     const float speedCmS = cfg->cruiseSpeed * 10.0f;
     const float maxClimbDeg = fminf(limits.pitchMaxDeg, cfg->maxClimbAngle);
     const float maxDiveDeg = fminf(-limits.pitchMinDeg, cfg->maxDiveAngle);

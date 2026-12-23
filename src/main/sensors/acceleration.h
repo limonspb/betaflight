@@ -74,6 +74,9 @@ typedef struct acc_s {
     vector3_t jerk;
     float accMagnitude;                     // in multiples of 1G
     float jerkMagnitude;                    // in multiples of 1G/s (measure of collision strength)
+#if ENABLE_TAILSITTER
+    timeUs_t lastSampleUs;
+#endif
     bool isAccelUpdatedAtLeastOnce;
 } acc_t;
 
