@@ -50,6 +50,7 @@
 #endif
 
 #define ENABLE_SIMULATOR_MULTITHREAD 1
+#define ENABLE_SIMULATOR_LOCKSTEP 1
 
 #define SYSTEM_HSE_MHZ 0
 #define DEFAULT_CPU_OVERCLOCK 1
@@ -78,6 +79,7 @@
 // file name to save config
 #define EEPROM_FILENAME "eeprom.bin"
 #define CONFIG_IN_FILE
+#define ENABLE_EEPROM_GROUP_RECOVERY 1
 #define EEPROM_SIZE     32768
 
 #define U_ID_0 0

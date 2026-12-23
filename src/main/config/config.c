@@ -835,7 +835,7 @@ void resetEEPROMOnLoadFault(void)
         reason = CONFIG_RESET_BOARD;
     }
 
-#ifdef SIMULATOR_BUILD
+#if ENABLE_EEPROM_GROUP_RECOVERY
     printf("[CONFIG] EEPROM reset to defaults (reason %d)\n", (int)reason);
 #endif
     resetEEPROM(reason, detail);
