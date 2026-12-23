@@ -29,6 +29,4 @@ void dronecanAirspeedInit(void);
 
 // Latest RawAirData sample. Any out pointer may be NULL. Returns false until a
 // message has been received.
-bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, float *temperatureK);
-
-timeUs_t dronecanAirspeedLastUpdateUs(void);
+bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, float *temperatureK, timeUs_t *sampleUs);

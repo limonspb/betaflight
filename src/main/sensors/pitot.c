@@ -145,13 +145,13 @@ static bool readVirtual(float *diffPressurePa, float *temperatureK)
 static bool readDronecan(float *diffPressurePa, float *temperatureK)
 {
 #if ENABLE_DRONECAN
-    float staticPa;
-    if (!dronecanAirspeedGetLatest(diffPressurePa, &staticPa, temperatureK)) {
+    timeUs_t sampleUs;
+    if (!dronecanAirspeedGetLatest(diffPressurePa, NULL, temperatureK, &sampleUs)) {
         return false;
     }
     // cmpTimeUs is signed: reject negative (overflowed) and stale ages so a very
     // old frame is not mistaken for fresh.
-    const timeDelta_t ageUs = cmpTimeUs(micros(), dronecanAirspeedLastUpdateUs());
+    const timeDelta_t ageUs = cmpTimeUs(micros(), sampleUs);
     return ageUs >= 0 && ageUs < PITOT_DRONECAN_STALE_US;
 #else
     UNUSED(diffPressurePa);

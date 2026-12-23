@@ -103,7 +103,7 @@ void dronecanAirspeedInit(void)
     (void)dronecanRegisterSubscriber(&sub);
 }
 
-bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, float *temperatureK)
+bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, float *temperatureK, timeUs_t *sampleUs)
 {
     if (!received) {
         return false;
@@ -114,6 +114,7 @@ bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, f
     float diffPa;
     float staticPa;
     float tempK;
+    timeUs_t timestamp;
     do {
         do {
             s1 = latestSeq;
@@ -122,6 +123,7 @@ bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, f
         diffPa = latestDiffPa;
         staticPa = latestStaticPa;
         tempK = latestTempK;
+        timestamp = lastUpdateUs;
         __asm volatile ("" ::: "memory");
         s2 = latestSeq;
     } while (s1 != s2);
@@ -135,24 +137,10 @@ bool dronecanAirspeedGetLatest(float *diffPressurePa, float *staticPressurePa, f
     if (temperatureK) {
         *temperatureK = tempK;
     }
+    if (sampleUs) {
+        *sampleUs = timestamp;
+    }
     return true;
-}
-
-timeUs_t dronecanAirspeedLastUpdateUs(void)
-{
-    uint32_t s1;
-    uint32_t s2;
-    timeUs_t t;
-    do {
-        do {
-            s1 = latestSeq;
-        } while (s1 & 1U);
-        __asm volatile ("" ::: "memory");
-        t = lastUpdateUs;
-        __asm volatile ("" ::: "memory");
-        s2 = latestSeq;
-    } while (s1 != s2);
-    return t;
 }
 
 #endif // ENABLE_DRONECAN && USE_PITOT
