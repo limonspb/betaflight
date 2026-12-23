@@ -62,6 +62,10 @@
 #ifndef SCHED_GYRO_CATCH_UP_PERIODS
 #define SCHED_GYRO_CATCH_UP_PERIODS     0
 #endif
+// The limit in use: a target may raise it at run time (SITL running faster than real time)
+#ifndef SCHED_GYRO_CATCH_UP_LIMIT
+#define SCHED_GYRO_CATCH_UP_LIMIT       SCHED_GYRO_CATCH_UP_PERIODS
+#endif
 
 #define TASK_AGE_EXPEDITE_RX            schedulerConfig()->rxRelaxDeterminism  // Make RX tasks more schedulable if it's failed to be scheduled this many times
 #define TASK_AGE_EXPEDITE_OSD           schedulerConfig()->osdRelaxDeterminism  // Make OSD tasks more schedulable if it's failed to be scheduled this many times
@@ -284,4 +288,7 @@ void taskSystemLoad(timeUs_t currentTimeUs);
 uint32_t getCpuPercentageLate(void);
 void schedulerEnableGyro(void);
 uint16_t getAverageSystemLoadPercent(void);
+#if defined(SIMULATOR_BUILD)
+uint32_t schedulerGetNextGyroCycles(void);
+#endif
 float schedulerGetCycleTimeMultiplier(void);

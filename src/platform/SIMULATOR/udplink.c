@@ -15,6 +15,12 @@
 
 #include "udplink.h"
 
+#ifdef SITL_REPLAY_WALLCLOCK
+// Test only: the replay waits until a thread is done with its packet (sitl.c)
+void sitlReplayPacketDone(int port);
+static __thread int replayDonePort;
+#endif
+
 int udpInit(udpLink_t* link, const char* addr, int port, bool isServer)
 {
     int one = 1;
@@ -38,7 +44,11 @@ int udpInit(udpLink_t* link, const char* addr, int port, bool isServer)
     link->port = port;
 
     if (addr == NULL) {
+#if defined(_WIN32) || defined(SITL_LOOPBACK_ONLY)  // servers on loopback only (no firewall prompt)
+        link->si.sin_addr.s_addr = htonl(isServer ? INADDR_LOOPBACK : INADDR_ANY);
+#else
         link->si.sin_addr.s_addr = htonl(INADDR_ANY);
+#endif
     }else{
         link->si.sin_addr.s_addr = inet_addr(addr);
     }
@@ -61,6 +71,14 @@ int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
     fd_set fds;
     struct timeval tv;
 
+#ifdef SITL_REPLAY_WALLCLOCK
+    // Back for the next packet: done with the last one
+    if (replayDonePort) {
+        sitlReplayPacketDone(replayDonePort);
+        replayDonePort = 0;
+    }
+#endif
+
     FD_ZERO(&fds);
     FD_SET(link->fd, &fds);
 
@@ -78,6 +96,11 @@ int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
     // Windows fails a datagram larger than the buffer, POSIX truncates it
     if (ret < 0 && WSAGetLastError() == WSAEMSGSIZE) {
         ret = size;
+    }
+#endif
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (ret >= 0) {
+        replayDonePort = link->port;
     }
 #endif
     return ret;

@@ -100,7 +100,7 @@ void sitlWinLoopDelayUs(uint32_t us)
     static uint32_t requestedUs = 0;
 
     requestedUs += us;
-    if (requestedUs >= SITL_WIN_LOOP_SLEEP_US) {
+    if (requestedUs >= SITL_WIN_LOOP_SLEEP_US * (uint32_t)sitlSpeedFactor()) {
         requestedUs = 0;
         // Not the sum: the shortest wait is about 0.6 ms, and asking for 400 us gives about 0.8 ms
         timerSleepUs(us);

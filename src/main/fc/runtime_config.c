@@ -51,7 +51,11 @@ const char *armingDisableFlagNames[]= {
     "CALIB",
     "CLI",
     "CMS",
+#if defined(SIMULATOR_BUILD)
+    "NOSIM",  // ARMING_DISABLED_NO_SIMULATOR
+#else
     "BST",
+#endif
     "MSP",
     "PARALYZE",
     "GPS",

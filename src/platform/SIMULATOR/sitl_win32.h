@@ -27,5 +27,6 @@
 void sitlWinInit(void);
 void sitlWinSleepUs(uint32_t us);
 void sitlWinLoopDelayUs(uint32_t us);
+int sitlSpeedFactor(void);
 
 struct tm *gmtime_r(const time_t *timep, struct tm *result);

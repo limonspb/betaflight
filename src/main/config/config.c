@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
 
 #include "platform.h"
@@ -834,6 +835,9 @@ void resetEEPROMOnLoadFault(void)
         reason = CONFIG_RESET_BOARD;
     }
 
+#ifdef SIMULATOR_BUILD
+    printf("[CONFIG] EEPROM reset to defaults (reason %d)\n", (int)reason);
+#endif
     resetEEPROM(reason, detail);
 }
 

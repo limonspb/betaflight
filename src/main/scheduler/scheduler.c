@@ -401,6 +401,14 @@ void schedulerInit(void)
     }
 }
 
+#if defined(SIMULATOR_BUILD)
+// When the gyro task is next due: a lockstep simulator moves its clock there
+uint32_t schedulerGetNextGyroCycles(void)
+{
+    return lastTargetCycles + desiredPeriodCycles;
+}
+#endif
+
 static timeDelta_t taskNextStateTime;
 
 FAST_CODE void schedulerSetNextStateTime(timeDelta_t nextStateTime)
@@ -527,7 +535,7 @@ FAST_CODE void scheduler(void)
         if (schedLoopRemainingCycles < -desiredPeriodCycles) {
 #if SCHED_GYRO_CATCH_UP_PERIODS > 0
             // Hosted targets sleep between passes and seldom hit the window below: run the missed cycles
-            if (schedLoopRemainingCycles < -SCHED_GYRO_CATCH_UP_PERIODS * desiredPeriodCycles) {
+            if (schedLoopRemainingCycles < -SCHED_GYRO_CATCH_UP_LIMIT * desiredPeriodCycles) {
                 nextTargetCycles = nowCycles;
                 schedLoopRemainingCycles = 0;
             }
