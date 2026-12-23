@@ -2663,7 +2663,10 @@ RAM_CODE static void cliServoMix(const char *cmdName, char *cmdline)
 
 static const char * const waypointTypeNames[] = {
     "FLYOVER", "FLYBY", "HOLD", "LAND", "TAKEOFF",
-    "ALT_CHANGE", "DELAY", "YAW_RATE"
+    "ALT_CHANGE", "DELAY", "YAW_RATE",
+#if ENABLE_TAILSITTER
+    "VTOL_TAKEOFF", "VTOL_LAND", "TO_HOVER", "TO_CRUISE",
+#endif
 };
 STATIC_ASSERT(WAYPOINT_TYPE_COUNT == ARRAYLEN(waypointTypeNames), waypointTypeNames_array_length_mismatch);
 
@@ -2989,7 +2992,7 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
 
         if (state == FP_NAV_ABORTED) {
             static const char * const abortNames[] = {
-                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT",
+                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT", "UNSUPPORTED WAYPOINT",
             };
             const flightPlanAbortReason_e reason = flightPlanNavGetAbortReason();
             cliPrintLinef("  abort reason: %s", (reason < ARRAYLEN(abortNames)) ? abortNames[reason] : "UNKNOWN");
@@ -3129,7 +3132,12 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
         }
     }
     if (!typeFound) {
-        cliPrintErrorLinef(cmdName, "INVALID TYPE. USE: FLYOVER, FLYBY, HOLD, LAND, TAKEOFF, ALT_CHANGE, DELAY, YAW_RATE");
+        cliPrintErrorLinef(cmdName,
+            "INVALID TYPE. USE: FLYOVER, FLYBY, HOLD, LAND, TAKEOFF, ALT_CHANGE, DELAY, YAW_RATE"
+#if ENABLE_TAILSITTER
+            ", VTOL_TAKEOFF, VTOL_LAND, TO_HOVER, TO_CRUISE"
+#endif
+        );
         return;
     }
 

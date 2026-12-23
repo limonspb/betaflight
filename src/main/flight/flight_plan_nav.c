@@ -46,6 +46,10 @@
 #include "flight/flight_plan_nav.h"
 #ifdef USE_WING
 #include "flight/flight_plan_nav_wing.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter_plan.h"
+#include "pg/tailsitter.h"
+#endif
 #include "flight/landing_wing.h"
 #include "pg/autopilot_wing.h"
 #endif
@@ -387,6 +391,9 @@ static void resetWingPlan(void)
 {
     fp.positionLostUs = 0;
     flightPlanWingReset();
+#if ENABLE_TAILSITTER
+    tailsitterPlanReset();
+#endif
 }
 #endif
 
@@ -500,7 +507,11 @@ static uint8_t nextPositionalIndex(uint8_t from)
 {
     for (uint8_t i = from; i < activePlanCount(); i++) {
         const waypoint_t *wp = activePlanWaypoint(i);
-        if (wp != NULL && wp->type < WAYPOINT_TYPE_ALT_CHANGE) {
+        if (wp != NULL && (wp->type < WAYPOINT_TYPE_ALT_CHANGE
+#if ENABLE_TAILSITTER
+            || wp->type == WAYPOINT_TYPE_VTOL_LAND
+#endif
+        )) {
             return i;
         }
     }
@@ -520,6 +531,9 @@ static bool keepsStation(const waypoint_t *wp)
     case WAYPOINT_TYPE_HOLD:
     case WAYPOINT_TYPE_LAND:
     case WAYPOINT_TYPE_TAKEOFF:
+#if ENABLE_TAILSITTER
+    case WAYPOINT_TYPE_VTOL_TAKEOFF:
+#endif
         return true;
     case WAYPOINT_TYPE_FLYOVER:
     case WAYPOINT_TYPE_FLYBY:
@@ -635,6 +649,9 @@ static void completePlan(void)
     fp.state = FP_NAV_COMPLETE;
 #ifdef USE_WING
     flightPlanWingFinish();
+#if ENABLE_TAILSITTER
+    tailsitterPlanFinish();
+#endif
 #else
     positionNavClearTarget();
 #endif
@@ -835,6 +852,20 @@ static bool dispatchWaypoint(void)
     }
 
 #ifdef USE_WING
+#if ENABLE_TAILSITTER
+    // Heading can be lost between staging a rescue and reaching home.
+    if (rescuePlanFlying() && effective.type == WAYPOINT_TYPE_VTOL_LAND && !tailsitterPlanHeadingReady()) {
+        fp.injected[fp.currentIndex].type = effective.type = WAYPOINT_TYPE_LAND;
+    }
+    if (tailsitterPlanDispatch(&effective, &targetEnuM, rescuePlanFlying())) {
+        // Keep positionNav alive for the estimator, geofence and loss handling.
+        // The vertical controller owns the actual attitude and throttle targets.
+        if (effective.type == WAYPOINT_TYPE_TO_HOVER || effective.type == WAYPOINT_TYPE_TO_CRUISE ||
+            effective.type == WAYPOINT_TYPE_VTOL_TAKEOFF || effective.type == WAYPOINT_TYPE_VTOL_LAND) {
+            effective.type = WAYPOINT_TYPE_HOLD;
+        }
+    }
+#endif
     dispatchWingLeg(&effective, &targetEnuM);
     return true;
 #else
@@ -1115,6 +1146,9 @@ static void abortMission(flightPlanAbortReason_e reason)
     autopilotSetNavHeadingOverride(false, 0.0f);
 #ifdef USE_WING
     resetWingPlan();
+#if ENABLE_TAILSITTER
+    tailsitterPlanAbortHover();
+#endif
 #endif
     // Dropping the nav target makes positionControl() fall back to holding
     // position at the current location; the pilot exits via the mode switch.
@@ -1785,7 +1819,12 @@ static uint8_t buildRescuePlan(waypoint_t out[FP_INJECTED_PLAN_MAX], bool climbI
         .longitude = GPS_home_llh.lon,
         .altitude = GPS_home_llh.altCm,
         .vertRate = cfg->descendRate,
+#if ENABLE_TAILSITTER
+        .type = tailsitterPlanAvailable() && tailsitterConfig()->rthVertical && tailsitterPlanHeadingReady()
+            ? WAYPOINT_TYPE_VTOL_LAND : WAYPOINT_TYPE_LAND,
+#else
         .type = WAYPOINT_TYPE_LAND,
+#endif
     };
     if (GPS_distanceToHome < cfg->minStartDistM) {
         out[0] = landHome;
@@ -2234,6 +2273,28 @@ static void updateWingPlan(timeUs_t currentTimeUs)
 {
     if (fp.state == FP_NAV_TARGETING) {
         float progressM;
+#if ENABLE_TAILSITTER
+        switch (tailsitterPlanUpdate(currentTimeUs, &progressM)) {
+        case TS_PLAN_FAILED:
+            abortMission(FP_ABORT_ESTIMATOR);
+            return;
+        case TS_PLAN_WAIT:
+            updateProgressTracking(progressM, currentTimeUs);
+            return;
+        case TS_PLAN_LANDED:
+            if (reachedListener && fp.injectedCount == 0) {
+                reachedListener(fp.currentIndex);
+            }
+            completePlan();
+            disarm(DISARM_REASON_LANDING);
+            return;
+        case TS_PLAN_REACHED:
+            onWaypointReached(NULL);
+            return;
+        case TS_PLAN_WING:
+            break;
+        }
+#endif
         if (flightPlanWingUpdateLeg(positionEstimatorGetEstimate(), &progressM) == FPW_REACHED) {
             onWaypointReached(NULL);
         } else {
@@ -2405,6 +2466,35 @@ void flightPlanNavInit(void)
     clearLegYawState();
 }
 
+// A stored plan can outlive its firmware options. Check every action before
+// replacing the current plan, even when starting partway through the mission.
+static bool actionsSupported(const waypoint_t *waypoints, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++) {
+        const unsigned type = waypoints[i].type;
+        if (type >= WAYPOINT_TYPE_COUNT) {
+            return false;
+        }
+#if ENABLE_TAILSITTER
+        if (type >= WAYPOINT_TYPE_VTOL_TAKEOFF && !tailsitterPlanAvailable()) {
+            return false;
+        }
+#endif
+    }
+    return true;
+}
+
+static bool storedPlanSupported(void)
+{
+    const flightPlanConfig_t *plan = flightPlanConfig();
+    return plan->waypointCount <= MAX_WAYPOINTS && actionsSupported(plan->waypoints, plan->waypointCount);
+}
+
+static bool missionIndexSupported(uint8_t index)
+{
+    return index < flightPlanConfig()->waypointCount && storedPlanSupported();
+}
+
 void flightPlanNavEngage(void)
 {
     fp.currentIndex = 0;
@@ -2463,6 +2553,11 @@ void flightPlanNavEngage(void)
         return;
     }
 
+    if (!storedPlanSupported()) {
+        fp.active = true;
+        abortMission(FP_ABORT_UNSUPPORTED);
+        return;
+    }
     if (flightPlanConfig()->waypointCount == 0) {
         completePlan();
         fp.active = true;
@@ -2555,7 +2650,7 @@ static void loadInjectedPlan(const waypoint_t *waypoints, uint8_t count)
 
 bool flightPlanNavInjectPlan(const waypoint_t *waypoints, uint8_t count)
 {
-    if (!fp.active || waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX) {
+    if (!fp.active || waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX || !actionsSupported(waypoints, count)) {
         return false;
     }
     fp.isGuidedPlan = false;
@@ -2566,7 +2661,8 @@ bool flightPlanNavInjectPlan(const waypoint_t *waypoints, uint8_t count)
 
 bool flightPlanNavSetGuidedPlan(const waypoint_t *waypoints, uint8_t count, float orbitRadiusM)
 {
-    if (waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX || !flightPlanNavMayReplacePlan()) {
+    if (waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX
+        || !actionsSupported(waypoints, count) || !flightPlanNavMayReplacePlan()) {
         return false;
     }
     fp.guidedOrbitRadiusM = floatIsFinite(orbitRadiusM) ? orbitRadiusM : 0.0f;
@@ -2638,7 +2734,7 @@ static void restartMissionAt(uint8_t index)
 
 bool flightPlanNavStartMission(uint8_t index)
 {
-    if (index >= flightPlanConfig()->waypointCount || !flightPlanNavMayReplacePlan()) {
+    if (!missionIndexSupported(index) || !flightPlanNavMayReplacePlan()) {
         return false;
     }
     setMissionIndex(index);
@@ -2652,16 +2748,29 @@ bool flightPlanNavStartMission(uint8_t index)
     return true;
 }
 
+static bool takeoffType(waypointType_e type)
+{
+#if ENABLE_TAILSITTER
+    if (type == WAYPOINT_TYPE_VTOL_TAKEOFF) {
+        return tailsitterPlanAvailable();
+    }
+#endif
+    return type == WAYPOINT_TYPE_TAKEOFF;
+}
+
 bool flightPlanNavMissionTakeoffAltitude(uint8_t index, int32_t *altCm)
 {
     const flightPlanConfig_t *config = flightPlanConfig();
+    if (!missionIndexSupported(index)) {
+        return false;
+    }
     const waypoint_t *altChange = NULL;
     for (uint8_t i = index; i < config->waypointCount; i++) {
         const waypoint_t *wp = &config->waypoints[i];
         if (wp->type == WAYPOINT_TYPE_ALT_CHANGE) {
             altChange = wp;
-        } else if (wp->type < WAYPOINT_TYPE_ALT_CHANGE) {
-            if (wp->type != WAYPOINT_TYPE_TAKEOFF) {
+        } else if (wp->type != WAYPOINT_TYPE_DELAY && wp->type != WAYPOINT_TYPE_YAW_RATE) {
+            if (!takeoffType(wp->type)) {
                 return false;
             }
             *altCm = altChange ? altChange->altitude : wp->altitude;
@@ -2673,7 +2782,7 @@ bool flightPlanNavMissionTakeoffAltitude(uint8_t index, int32_t *altCm)
 
 bool flightPlanNavResumeMission(void)
 {
-    if (!fp.active || !fp.isGuidedPlan || !fp.guidedPausedMission || fp.missionIndex >= flightPlanConfig()->waypointCount) {
+    if (!fp.active || !fp.isGuidedPlan || !fp.guidedPausedMission || !missionIndexSupported(fp.missionIndex)) {
         return false;
     }
     restartMissionAt(fp.missionIndex);
@@ -2683,7 +2792,7 @@ bool flightPlanNavResumeMission(void)
 void flightPlanNavLeaveGuided(void)
 {
     dropPendingGuidedPlan();
-    if (fp.active && fp.isGuidedPlan) {
+    if (fp.active && fp.isGuidedPlan && storedPlanSupported()) {
         restartMissionAt((fp.missionIndex < flightPlanConfig()->waypointCount) ? fp.missionIndex : 0);
     }
 }
@@ -2738,13 +2847,13 @@ bool flightPlanNavIsTakingOff(void)
 {
     if (!fp.active) {
         if (fp.guidedPending) {
-            return fp.injected[0].type == WAYPOINT_TYPE_TAKEOFF;
+            return takeoffType(fp.injected[0].type);
         }
         int32_t takeoffAltCm;
         return fp.missionStartPending && flightPlanNavMissionTakeoffAltitude(fp.missionIndex, &takeoffAltCm);
     }
     const waypoint_t *wp = currentWaypoint();
-    return wp && wp->type == WAYPOINT_TYPE_TAKEOFF && (fp.state == FP_NAV_TARGETING || fp.state == FP_NAV_IDLE);
+    return wp && takeoffType(wp->type) && (fp.state == FP_NAV_TARGETING || fp.state == FP_NAV_IDLE);
 }
 
 void flightPlanNavResetFlight(void)
@@ -2823,6 +2932,14 @@ void flightPlanNavUpdate(timeUs_t currentTimeUs)
     }
 #endif
 
+#if ENABLE_TAILSITTER
+    // A timed hold and a GPS outage both pause the normal leg update.
+    if ((fp.state == FP_NAV_TARGETING || fp.state == FP_NAV_HOLDING) && tailsitterPlanFailed()) {
+        abortMission(FP_ABORT_ESTIMATOR);
+        return;
+    }
+#endif
+
     // Retry dispatch if we engaged before the estimator had an origin.
     if (fp.state == FP_NAV_IDLE && activePlanCount() > 0) {
         dispatchWaypoint();
@@ -2855,6 +2972,9 @@ void flightPlanNavUpdate(timeUs_t currentTimeUs)
     if (fp.state == FP_NAV_TARGETING || fp.state == FP_NAV_HOLDING) {
 #ifdef USE_WING
         if (wingPosition(currentTimeUs) == WING_POSITION_RIDING_OUT) {
+#if ENABLE_TAILSITTER
+            tailsitterPlanPositionLost(currentTimeUs);
+#endif
             return;
         }
 #endif
@@ -2976,6 +3096,11 @@ bool flightPlanNavIsActive(void)
 
 bool flightPlanNavIsLanding(void)
 {
+#if ENABLE_TAILSITTER
+    if (fp.active && tailsitterPlanLanding()) {
+        return true;
+    }
+#endif
     return fp.active && fp.state == FP_NAV_LANDING;
 }
 
@@ -3047,7 +3172,7 @@ uint16_t flightPlanNavGetEtaSeconds(void)
 
 bool flightPlanNavSetCurrentIndex(uint8_t index)
 {
-    if (index >= flightPlanConfig()->waypointCount || fp.missionStartPending) {
+    if (!missionIndexSupported(index) || fp.missionStartPending) {
         return false;
     }
     if (flightPlanNavIsGuided()) {

@@ -387,7 +387,8 @@ flight_imu_unittest_SRC := \
 		$(USER_DIR)/pg/autopilot_wing.c
 
 flight_imu_unittest_DEFINES := \
-		USE_WING=
+		USE_WING= \
+		ENABLE_TAILSITTER=1
 
 
 flight_mixer_unittest :=  \
@@ -915,6 +916,14 @@ telemetry_mavlink_mission_wing_unittest_DEFINES := \
 		USE_TELEMETRY_MAVLINK= \
 		ENABLE_TELEMETRY_MAVLINK_MISSION=1
 
+telemetry_mavlink_mission_tailsitter_unittest_C_FLAGS := $(telemetry_mavlink_mission_wing_unittest_C_FLAGS)
+
+telemetry_mavlink_mission_tailsitter_unittest_SRC := $(telemetry_mavlink_mission_wing_unittest_SRC)
+
+telemetry_mavlink_mission_tailsitter_unittest_DEFINES := \
+		$(telemetry_mavlink_mission_wing_unittest_DEFINES) \
+		ENABLE_TAILSITTER=1
+
 transponder_ir_unittest_SRC := \
 		$(USER_DIR)/drivers/transponder_ir_ilap.c \
 		$(USER_DIR)/drivers/transponder_ir_arcitimer.c
@@ -1055,6 +1064,37 @@ launch_wing_unittest_DEFINES := \
 		USE_ACC= \
 		ENABLE_RESCUE_PLAN=1
 
+tailsitter_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter.c \
+		$(USER_DIR)/pg/tailsitter.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_plan_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter_plan.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_plan_unittest_DEFINES := USE_WING= ENABLE_TAILSITTER=1 USE_ACC= ENABLE_FLIGHT_PLAN=1
+
+tailsitter_nav_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter_nav.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_nav_unittest_DEFINES := USE_WING= ENABLE_TAILSITTER=1 USE_ACC=
+
+tailsitter_unittest_DEFINES := \
+		USE_WING= \
+		ENABLE_TAILSITTER=1 \
+		ENABLE_RESCUE_PLAN=1 \
+		USE_FEEDFORWARD= \
+		USE_PITOT= \
+		USE_ACC=
+
 position_estimator_unittest_SRC := \
 		$(USER_DIR)/flight/position_estimator.c \
 		$(USER_DIR)/flight/position_filter.c \
@@ -1113,6 +1153,10 @@ flight_plan_nav_wing_unittest_DEFINES := \
 		USE_ALTITUDE_HOLD= \
 		ENABLE_FLIGHT_PLAN=1 \
 		ENABLE_RESCUE_PLAN=1
+
+flight_plan_nav_tailsitter_unittest_SRC := $(flight_plan_nav_wing_unittest_SRC) $(USER_DIR)/flight/tailsitter_plan.c
+flight_plan_nav_tailsitter_unittest_DEFINES := $(flight_plan_nav_wing_unittest_DEFINES) ENABLE_TAILSITTER=1
+flight_plan_nav_tailsitter_unittest_C_FLAGS := $(flight_plan_nav_wing_unittest_C_FLAGS)
 
 flight_plan_capture_unittest_SRC := \
 		$(USER_DIR)/flight/flight_plan_capture.c \

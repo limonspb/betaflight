@@ -49,6 +49,7 @@
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
 #include "flight/launch_wing.h"
+#include "flight/tailsitter.h"
 #include "flight/mixer.h"
 
 #include "io/gps.h"
@@ -82,6 +83,9 @@ const char pidNames[] =
 FAST_DATA_ZERO_INIT uint32_t targetPidLooptime;
 FAST_DATA_ZERO_INIT pidAxisData_t pidData[XYZ_AXIS_COUNT];
 FAST_DATA_ZERO_INIT pidRuntime_t pidRuntime;
+#if ENABLE_TAILSITTER
+static bool navigationControlsRates;
+#endif
 
 #if defined(USE_THROTTLE_BOOST)
 FAST_DATA_ZERO_INIT float throttleBoost;
@@ -639,6 +643,11 @@ STATIC_UNIT_TESTED FAST_CODE_NOINLINE float pidLevel(int axis, const pidProfile_
     //  angle feedforward must be heavily filtered, at the PID loop rate, with limited user control over time constant
     // it MUST be very delayed to avoid early overshoot and being too aggressive
     angleFeedforward = pt3FilterApply(&pidRuntime.angleFeedforwardPt3[axis], angleFeedforward);
+#if ENABLE_TAILSITTER
+    if (navigationControlsRates) {
+        angleFeedforward = 0.0f;
+    }
+#endif
 #endif
 
     float angleTarget = angleLimit * currentPidSetpoint * maxSetpointRateInv;
@@ -1357,6 +1366,19 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
 #endif // USE_CHIRP
 
+#if ENABLE_TAILSITTER
+    tailsitterCommand_t tailsitter;
+    tailsitterUpdate(currentTimeUs, pidProfile, pidRuntime.angleGain, &tailsitter);
+    navigationControlsRates = tailsitter.navigation;
+    if (navigationControlsRates) {
+        levelMode = LEVEL_MODE_RP;
+        pidRuntime.angleYawSetpoint = 0.0f;
+    }
+    if (tailsitter.weight >= 1.0f) {
+        levelMode = LEVEL_MODE_OFF;  // The virtual frame supplies the ANGLE target.
+    }
+#endif
+
     // ----------PID controller----------
     for (flight_dynamics_index_t axis = FD_ROLL; axis <= FD_YAW; ++axis) {
 
@@ -1368,7 +1390,16 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 #endif // USE_CHIRP
 
         float currentPidSetpoint = getSetpointRate(axis);
-        if (pidRuntime.maxVelocity[axis]) {
+#if ENABLE_TAILSITTER
+        if (navigationControlsRates) {
+            currentPidSetpoint = 0.0f;
+        }
+#endif
+        if (pidRuntime.maxVelocity[axis]
+#if ENABLE_TAILSITTER
+            && tailsitter.weight == 0.0f
+#endif
+        ) {
             currentPidSetpoint = accelerationLimit(axis, currentPidSetpoint);
         }
         // Yaw control is GYRO based, direct sticks control is applied to rate PID
@@ -1410,8 +1441,20 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
         }
 #endif
 
-        const float currentPidSetpointBeforeWingAdjust = currentPidSetpoint;
+        float currentPidSetpointBeforeWingAdjust = currentPidSetpoint;
         currentPidSetpoint = wingAdjustSetpoint(currentPidSetpoint, axis);
+#if ENABLE_TAILSITTER
+        if (tailsitter.weight > 0.0f) {
+            const float target = tailsitter.rate.v[axis];
+            currentPidSetpointBeforeWingAdjust += tailsitter.weight * (target - currentPidSetpointBeforeWingAdjust);
+            currentPidSetpoint += tailsitter.weight * (target - currentPidSetpoint);
+            if (pidRuntime.maxVelocity[axis]) {
+                currentPidSetpoint = accelerationLimit(axis, currentPidSetpoint);
+            }
+            pidRuntime.spa[axis] = 1.0f - smoothStepUpTransition(
+                fabsf(currentPidSetpoint), pidProfile->spa_center[axis], pidProfile->spa_width[axis]);
+        }
+#endif
 
 #ifdef USE_ACRO_TRAINER
         if ((axis != FD_YAW) && pidRuntime.acroTrainerActive && !pidRuntime.inCrashRecoveryMode && !launchControlActive) {
@@ -1515,6 +1558,13 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
             // the axis is operating as a normal acro axis, so use normal feedforard from rc.c
             pidSetpointDelta = getFeedforward(axis);
         }
+#if ENABLE_TAILSITTER
+        if (navigationControlsRates) {
+            pidSetpointDelta = 0.0f;
+        } else if (tailsitter.weight > 0.0f) {
+            pidSetpointDelta += tailsitter.weight * (tailsitter.feedforward.v[axis] - pidSetpointDelta);
+        }
+#endif
 #endif
         pidRuntime.previousPidSetpoint[axis] = currentPidSetpoint; // this is the value sent to blackbox, and used for D-max setpoint
 

@@ -25,6 +25,7 @@ PG_SRC = \
             pg/gps_rescue_wing.c \
             pg/gyrodev.c \
             pg/launch_wing.c \
+            pg/tailsitter.c \
             pg/max7456.c \
             pg/mco.c \
             pg/motor.c \
@@ -183,6 +184,9 @@ COMMON_SRC = \
             flight/imu.c \
             flight/landing_wing.c \
             flight/launch_wing.c \
+            flight/tailsitter.c \
+            flight/tailsitter_nav.c \
+            flight/tailsitter_plan.c \
             flight/mixer.c \
             flight/mixer_init.c \
             flight/mixer_tricopter.c \
@@ -497,6 +501,7 @@ SPEED_OPTIMISED_SRC += \
             flight/dyn_notch_filter.c \
             flight/imu.c \
             flight/mixer.c \
+            flight/tailsitter.c \
             flight/pid.c \
             flight/rpm_filter.c \
             rx/ibus.c \
@@ -523,6 +528,9 @@ SIZE_OPTIMISED_SRC += \
             sensors/gyro_init.c \
             sensors/acceleration_init.c \
             flight/pid_init.c \
+            flight/tailsitter_nav.c \
+            flight/tailsitter_plan.c \
+            pg/tailsitter.c \
             flight/mixer_init.c \
             cli/cli.c \
             cli/settings.c \
