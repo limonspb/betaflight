@@ -401,7 +401,7 @@ void schedulerInit(void)
     }
 }
 
-#if defined(SIMULATOR_BUILD)
+#if ENABLE_SIMULATOR_LOCKSTEP
 // When the gyro task is next due: a lockstep simulator moves its clock there
 uint32_t schedulerGetNextGyroCycles(void)
 {

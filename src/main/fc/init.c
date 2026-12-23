@@ -420,7 +420,7 @@ void initPhase1(void)
     initBoardInformation();
 #endif
 
-#ifdef SIMULATOR_BUILD
+#if ENABLE_EEPROM_GROUP_RECOVERY
     // Keep compatible settings when a simulated controller gains new groups.
     if (!isEEPROMVersionValid() || strncasecmp(systemConfig()->boardIdentifier, TARGET_BOARD_IDENTIFIER, sizeof(TARGET_BOARD_IDENTIFIER))) {
         resetEEPROMOnLoadFault();
