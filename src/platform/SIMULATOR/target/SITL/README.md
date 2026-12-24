@@ -34,6 +34,17 @@ or in an MSYS2 UCRT64 shell (`pacman -S make git python openssl mingw-w64-ucrt-x
 
 Run `obj/betaflight_<version>_SITL.exe --ip 127.0.0.1` (static, no DLLs needed).
 
+### Lockstep
+With `--lockstep`, FDM timestamps drive the scheduler after boot. Wait for a reply before sending the next packet.
+SITL blocks arming (`NOSIM`) until the first advancing flight packet. No packets means no clock progress.
+
+A sender can append one or two 32-bit unsigned integers after the magnetic field vector in `fdm_packet`.
+Bit 0 of the first word marks idle packets that advance lockstep time while keeping arming disabled.
+Bit 1 pauses the clock. The optional second word is the cumulative RC packet count for lockstep.
+Senders that count RC packets wrap from `UINT32_MAX` to 1. Zero is reserved for senders without a count.
+In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
+as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
+
 ### settings
 to avoid simulation speed slow down, suggest to set some settings belows:
 
@@ -75,6 +86,7 @@ SITL replies on localhost port 9009 with two uint64 values, either (1, time reac
 Wait for the clock to stop, send one state or RC packet at a time and wait for its acknowledgement before advancing time.
 `--instance n` adds `10 * n` to both ports.
 The Blackbox writer opens the file in a separate thread, so the first logged frame can differ between runs.
+Replay and `--lockstep` cannot be used together.
 
 ### OSD
 Build with `OPTIONS=ENABLE_SITL_OSD=1` to send the OSD over MSP DisplayPort. Example for UART2 (`tcp://127.0.0.1:5762`):
