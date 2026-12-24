@@ -39,6 +39,9 @@
 #include "fc/runtime_config.h"
 
 #include "flight/flight_plan_nav.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter.h"
+#endif
 #ifdef USE_WING
 #include "flight/autopilot.h"
 #endif
@@ -84,6 +87,10 @@ static struct {
     timeMs_t lastActivityMs;
     uint8_t  retries;
     bool     uploadAccepted;
+#if ENABLE_TAILSITTER
+    bool     legacyVtol;
+    bool     explicitVtol;
+#endif
     uint32_t planId;            // download: the plan's id when COUNT went out; upload: the id it was accepted with
     int16_t  pendingReachedSeq;
 } m;
@@ -301,6 +308,10 @@ static bool waypointIsPositional(const waypoint_t *wp)
     case WAYPOINT_TYPE_ALT_CHANGE:
     case WAYPOINT_TYPE_DELAY:
     case WAYPOINT_TYPE_YAW_RATE:
+#if ENABLE_TAILSITTER
+    case WAYPOINT_TYPE_TRANSITION_TO_CRUISE:
+    case WAYPOINT_TYPE_TRANSITION_TO_HOVER:
+#endif
         return false;
     default:
         return true;
@@ -465,6 +476,68 @@ static float flybyPassRadiusM(void)
     return radiusCm ? radiusCm * 0.01f : 1.0f;
 }
 
+static bool missionWaypointsSupported(const waypoint_t *waypoints, uint16_t count)
+{
+#if ENABLE_TAILSITTER
+    // A stored mission is transferred independently of the current switch position.
+    waypointType_e transition = WAYPOINT_TYPE_COUNT;
+#endif
+    for (uint16_t i = 0; i < count; i++) {
+        if (!flightPlanActionSupported(waypoints[i].type)) {
+            return false;
+        }
+#if ENABLE_TAILSITTER
+        const waypoint_t *wp = &waypoints[i];
+        if (waypointIsTransition(wp->type)) {
+            transition = wp->type;
+        }
+        // Without a transition or pilot opt-in, a re-upload would turn this into a wing landing.
+        if (wp->type == WAYPOINT_TYPE_VTOL_LAND && transition == WAYPOINT_TYPE_COUNT && !tailsitterConfiguredByPilot()) {
+            return false;
+        }
+        if (transition == WAYPOINT_TYPE_TRANSITION_TO_CRUISE
+            && (wp->type == WAYPOINT_TYPE_VTOL_LAND || wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF)) {
+            return false;
+        }
+        if (transition == WAYPOINT_TYPE_TRANSITION_TO_HOVER
+            && wp->type == WAYPOINT_TYPE_HOLD && wp->pattern == WAYPOINT_PATTERN_FIGURE8) {
+            // A plain loiter would discard the requested hover path.
+            return false;
+        }
+        // MAVLink VTOL takeoff includes a transition. The executor splits that
+        // behaviour into two actions, which must be adjacent for MAVLink.
+        if (wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF
+            && (i + 1 >= count || waypoints[i + 1].type != WAYPOINT_TYPE_TRANSITION_TO_CRUISE)) {
+            return false;
+        }
+#endif
+    }
+    return true;
+}
+
+#if ENABLE_TAILSITTER
+// Transfers can happen before arming, so use only the configuration
+// explicitly selected by the mission, independent of the live RC switch.
+// LOITER_TURNS is stored as time. A hover orbit needs an explicit MC
+// transition first, even when the pilot intends to start in hover.
+static bool hoverSelected(const waypoint_t *waypoints, uint16_t index)
+{
+    while (index > 0) {
+        const waypointType_e type = waypoints[--index].type;
+        if (waypointIsTransition(type)) {
+            return type == WAYPOINT_TYPE_TRANSITION_TO_HOVER;
+        }
+    }
+    return false;
+}
+
+static float hoverOrbitRadiusM(void)
+{
+    // The stored hover orbit runs counterclockwise (negative in MAVLink).
+    return -fmaxf(0.5f, autopilotConfig()->waypointHoldRadius * 0.01f);
+}
+#endif
+
 static bool sendMissionItem(uint8_t partnerSys, uint8_t partnerComp, uint16_t seq)
 {
     if (m.missionType == MAV_MISSION_TYPE_FENCE) {
@@ -509,6 +582,13 @@ static bool sendMissionItem(uint8_t partnerSys, uint8_t partnerComp, uint16_t se
     case WAYPOINT_TYPE_HOLD:
         if (wp->pattern == WAYPOINT_PATTERN_ORBIT) {
             command = MAV_CMD_NAV_LOITER_TURNS;
+#if ENABLE_TAILSITTER
+            if (hoverSelected(plan->waypoints, index)) {
+                param1 = (float)wp->duration / flightPlanNavHoverOrbitPeriodDs(wp->speed);
+                param3 = hoverOrbitRadiusM();
+                break;
+            }
+#endif
             param1 = (float)wp->duration / (float)flightPlanNavOrbitPeriodDs(wp->speed);
 #ifdef USE_WING
             param3 = autopilotWingLoiterRadiusM();
@@ -528,6 +608,23 @@ static bool sendMissionItem(uint8_t partnerSys, uint8_t partnerComp, uint16_t se
     case WAYPOINT_TYPE_TAKEOFF:
         command = MAV_CMD_NAV_TAKEOFF;
         break;
+#if ENABLE_TAILSITTER
+    case WAYPOINT_TYPE_VTOL_TAKEOFF:
+        command = MAV_CMD_NAV_VTOL_TAKEOFF;
+        break;
+    case WAYPOINT_TYPE_VTOL_LAND:
+        command = MAV_CMD_NAV_VTOL_LAND;
+        param3 = floatNan();
+        break;
+    case WAYPOINT_TYPE_TRANSITION_TO_HOVER:
+    case WAYPOINT_TYPE_TRANSITION_TO_CRUISE:
+        command = MAV_CMD_DO_VTOL_TRANSITION;
+        frame = MAV_FRAME_MISSION;
+        param1 = wp->type == WAYPOINT_TYPE_TRANSITION_TO_HOVER ? MAV_VTOL_STATE_MC : MAV_VTOL_STATE_FW;
+        param4 = 0.0f;
+        lat = 0; lon = 0; zM = 0.0f;
+        break;
+#endif
     case WAYPOINT_TYPE_ALT_CHANGE:
         command = MAV_CMD_NAV_CONTINUE_AND_CHANGE_ALT;
         param1 = (float)wp->pattern;     // climb-mode round-trip
@@ -695,6 +792,41 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
         return false;
     }
 
+    if (it->command == MAV_CMD_DO_VTOL_TRANSITION) {
+#if ENABLE_TAILSITTER
+        m.explicitVtol = true;
+        if (!autopilotVtolAvailable() || m.legacyVtol || it->autocontinue != 1) {
+            *resultOut = MAV_MISSION_UNSUPPORTED;
+            return false;
+        }
+        if (it->frame != MAV_FRAME_MISSION && !mavlinkFrameIsGlobal(it->frame)) {
+            *resultOut = MAV_MISSION_UNSUPPORTED_FRAME;
+            return false;
+        }
+        if (!floatIsFinite(it->param1)
+            || (it->param1 != (float)MAV_VTOL_STATE_MC && it->param1 != (float)MAV_VTOL_STATE_FW)) {
+            *resultOut = MAV_MISSION_INVALID_PARAM1;
+            return false;
+        }
+        if (!floatIsFinite(it->param2) || (it->param2 != 0.0f && it->param2 != 1.0f)) {
+            *resultOut = MAV_MISSION_INVALID_PARAM2;
+            return false;
+        }
+        if (it->param2 == 1.0f) {
+            *resultOut = MAV_MISSION_UNSUPPORTED;
+            return false;
+        }
+        // The command defines neither a position nor parameters 3 and 4.
+        *wp = (waypoint_t) {
+            .type = it->param1 == (float)MAV_VTOL_STATE_MC ? WAYPOINT_TYPE_TRANSITION_TO_HOVER : WAYPOINT_TYPE_TRANSITION_TO_CRUISE,
+        };
+        return true;
+#else
+        *resultOut = MAV_MISSION_UNSUPPORTED;
+        return false;
+#endif
+    }
+
     // Modifier commands and RTL carry no horizontal position; the generic lat/lon range
     // check and frame-based alt decode are skipped (with ALT_CHANGE pulling alt
     // explicitly below). DELAY and RTL ignore all coord fields.
@@ -732,6 +864,24 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
     wp->vertRate = 0;
     wp->yawBehaviour = WAYPOINT_YAW_DEFAULT;
 
+#if ENABLE_TAILSITTER
+    const bool vtolTakeoff = it->command == MAV_CMD_NAV_VTOL_TAKEOFF;
+    if (vtolTakeoff || it->command == MAV_CMD_NAV_VTOL_LAND) {
+        const bool defaultProfile = vtolTakeoff
+            ? it->param2 == (float)VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT
+            : it->param1 == (float)NAV_VTOL_LAND_OPTIONS_DEFAULT && floatIsNan(it->param3);
+        if (it->autocontinue == 1 && floatIsNan(it->param4) && defaultProfile) {
+            wp->type = vtolTakeoff ? WAYPOINT_TYPE_VTOL_TAKEOFF : WAYPOINT_TYPE_VTOL_LAND;
+            return true;
+        }
+        if (m.explicitVtol) {
+            *resultOut = MAV_MISSION_UNSUPPORTED;
+            return false;
+        }
+        m.legacyVtol = true;
+    }
+#endif
+
     switch (it->command) {
     case MAV_CMD_NAV_WAYPOINT:
     case MAV_CMD_NAV_SPLINE_WAYPOINT:
@@ -763,7 +913,13 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
         wp->type = WAYPOINT_TYPE_HOLD;
         wp->pattern = WAYPOINT_PATTERN_ORBIT;
         if (it->param1 > 0.0f) {
-            const float ds = it->param1 * (float)flightPlanNavOrbitPeriodDs(wp->speed);
+            uint16_t periodDs = flightPlanNavOrbitPeriodDs(wp->speed);
+#if ENABLE_TAILSITTER
+            if (hoverSelected(stagedWaypoints, m.stagedCount)) {
+                periodDs = flightPlanNavHoverOrbitPeriodDs(wp->speed);
+            }
+#endif
+            const float ds = it->param1 * periodDs;
             // Rounded: the turns of a download can multiply back to just below the stored duration.
             wp->duration = (ds >= UINT16_MAX) ? UINT16_MAX : (uint16_t)lrintf(ds);
         }
@@ -862,16 +1018,6 @@ static void missionStoreChanged(void)
         missionSavePending = false;
         saveConfigAndNotify();
     }
-}
-
-static bool missionWaypointsSupported(const waypoint_t *waypoints, uint16_t count)
-{
-    for (uint16_t i = 0; i < count; i++) {
-        if (!flightPlanActionSupported(waypoints[i].type)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 static void handleRequestList(const mavlink_message_t *msg, uint8_t missionType)
@@ -1025,6 +1171,10 @@ static void handleCount(const mavlink_message_t *msg)
     m.totalCount = mc.count;
     m.stagedCount = 0;
     m.stagedSpeedCmS = 0;
+#if ENABLE_TAILSITTER
+    m.legacyVtol = false;
+    m.explicitVtol = tailsitterConfiguredByPilot() && autopilotVtolAvailable();
+#endif
     memset(stagedSpeedItems, 0, sizeof(stagedSpeedItems));
     m.partnerSys = msg->sysid;
     m.partnerComp = msg->compid;
@@ -1069,6 +1219,25 @@ static void storeStagedMission(void)
 
     if (missionStoreLocked()) {
         abortUpload(MAV_MISSION_DENIED);
+        return;
+    }
+
+#if ENABLE_TAILSITTER
+    // A later transition can opt the whole mission into VTOL. Otherwise
+    // preserve ordinary wings' takeoff and landing aliases, including NaN yaw.
+    if (!m.explicitVtol) {
+        for (unsigned i = 0; i < m.stagedCount; ++i) {
+            waypoint_t *wp = &stagedWaypoints[i];
+            if (wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF) {
+                wp->type = WAYPOINT_TYPE_TAKEOFF;
+            } else if (wp->type == WAYPOINT_TYPE_VTOL_LAND) {
+                wp->type = WAYPOINT_TYPE_LAND;
+            }
+        }
+    }
+#endif
+    if (!missionWaypointsSupported(stagedWaypoints, m.stagedCount)) {
+        abortUpload(MAV_MISSION_UNSUPPORTED);
         return;
     }
 
