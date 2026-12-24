@@ -1,0 +1,59 @@
+/*
+ * This file is part of Betaflight.
+ *
+ * Betaflight is free software. You can redistribute this software
+ * and/or modify this software under the terms of the GNU General
+ * Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later
+ * version.
+ *
+ * Betaflight is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ *
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this software.
+ *
+ * If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#if ENABLE_TAILSITTER
+
+#include <stdint.h>
+
+#include "pg/pg.h"
+
+#define TAILSITTER_THRUST_TRIM_MIN (-15)
+#define TAILSITTER_THRUST_TRIM_MAX 15
+#define TAILSITTER_HOVER_ANGLE_MIN 5
+#define TAILSITTER_HOVER_ANGLE_MAX 45
+#define TAILSITTER_RATE_TO_HOVER_MIN 10
+#define TAILSITTER_RATE_TO_HOVER_MAX 180
+#define TAILSITTER_RATE_TO_CRUISE_MIN 10
+#define TAILSITTER_RATE_TO_CRUISE_MAX 180
+#define TAILSITTER_MIN_AIRSPEED_MIN 0
+#define TAILSITTER_MIN_AIRSPEED_MAX 100
+
+typedef enum {
+    TAILSITTER_BELLY,
+    TAILSITTER_LEFT_WING,
+    TAILSITTER_RIGHT_WING,
+} tailsitterPilotOrientation_e;
+
+typedef struct tailsitterConfig_s {
+    int8_t thrustTrimDeg;
+    uint8_t hoverAngleDeg;
+    uint8_t rateToHoverDps;
+    uint8_t rateToCruiseDps;
+    uint8_t minAirspeedMps;
+    uint8_t pilotOrientation;
+} tailsitterConfig_t;
+
+PG_DECLARE(tailsitterConfig_t, tailsitterConfig);
+void validateTailsitterConfig(void);
+
+#endif

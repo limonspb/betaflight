@@ -363,6 +363,33 @@ protected:
 
 // Legs
 
+#if !ENABLE_TAILSITTER
+TEST_F(FlightPlanNavWingTest, StoredVerticalActionsCannotBeSkippedOrResumed)
+{
+    static_assert(WAYPOINT_TYPE_RTL == 8 && WAYPOINT_TYPE_VTOL_LAND == 9
+        && WAYPOINT_TYPE_TRANSITION_TO_HOVER == 10 && WAYPOINT_TYPE_TRANSITION_TO_CRUISE == 11
+        && WAYPOINT_TYPE_VTOL_TAKEOFF == 12, "saved waypoint IDs changed");
+    addWaypoint(0, 20, WAYPOINT_TYPE_FLYOVER);
+    addWaypoint(0, 50, WAYPOINT_TYPE_TAKEOFF);
+    flightPlanNavEngage();
+    const waypoint_t guided = flightPlanConfig()->waypoints[0];
+    ASSERT_TRUE(flightPlanNavSetGuidedPlan(&guided, 1, 0));
+    for (uint8_t type = 9; type <= 12; ++type) {
+        flightPlanConfigMutable()->waypoints[0].type = type;
+        int32_t altitude = 0;
+        EXPECT_FALSE(flightPlanNavMissionTakeoffAltitude(1, &altitude));
+        EXPECT_FALSE(flightPlanNavResumeMission());
+        EXPECT_FALSE(flightPlanNavSetCurrentIndex(1));
+        EXPECT_FALSE(flightPlanNavStartMission(1));
+        EXPECT_FALSE(flightPlanNavInjectPlan(flightPlanConfig()->waypoints, 1));
+        EXPECT_FALSE(flightPlanNavSetGuidedPlan(flightPlanConfig()->waypoints, 1, 0));
+    }
+    flightPlanNavDisengage();
+    flightPlanNavEngage();
+    EXPECT_EQ(FP_ABORT_UNSUPPORTED, flightPlanNavGetAbortReason());
+}
+#endif
+
 TEST_F(FlightPlanNavWingTest, TheFirstLegIsALineFromTheAircraft)
 {
     flyAt(-30.0f, -20.0f);

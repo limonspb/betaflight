@@ -225,6 +225,9 @@ typedef enum {
     DEBUG_AUTOPILOT_LANDING,
     DEBUG_UART_BIDIR,
     DEBUG_PB04,
+#if ENABLE_TAILSITTER
+    DEBUG_TAILSITTER,
+#endif
     DEBUG_COUNT
 } debugType_e;
 

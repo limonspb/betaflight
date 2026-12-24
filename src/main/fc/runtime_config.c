@@ -25,6 +25,9 @@
 #include "platform.h"
 
 #include "fc/runtime_config.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter.h"
+#endif
 #include "io/beeper.h"
 
 uint8_t armingFlags = 0;
@@ -66,6 +69,9 @@ const char *armingDisableFlagNames[]= {
     "POS_HOLD_SW",
     "AUTOPILOT_SW",
     "ARM_SWITCH",
+#if ENABLE_TAILSITTER
+    "TAIL_MODE",
+#endif
 };
 STATIC_ASSERT(ARRAYLEN(armingDisableFlagNames) == ARMING_DISABLE_FLAGS_COUNT, armingDisableFlagNames_size_mismatch);
 
@@ -92,13 +98,19 @@ armingDisableFlags_e getArmingDisableFlags(void)
 }
 
 // return name for given flag
-// will return first name (LSB) if multiple bits are passed
+// Return the highest priority name if multiple bits are passed.
 const char *getArmingDisableFlagName(armingDisableFlags_e flag)
 {
     if (!flag) {
         return "NONE";
     }
-    unsigned idx = ffs(flag & -flag) - 1;   // use LSB if there are multiple bits set
+    flag = firstArmingDisableFlag(flag);
+#if ENABLE_TAILSITTER
+    if (flag == ARMING_DISABLED_CALIBRATING && !tailsitterAirspeedReady()) {
+        return "PITOT";
+    }
+#endif
+    unsigned idx = ffs(flag) - 1;
     return idx < ARRAYLEN(armingDisableFlagNames) ? armingDisableFlagNames[idx] : "UNKNOWN";
 }
 

@@ -57,5 +57,8 @@ void pitotInit(void);
 uint32_t pitotUpdate(timeUs_t currentTimeUs);
 bool pitotIsConfigured(void);
 bool pitotIsCalibrated(void);
+#if ENABLE_TAILSITTER
+bool pitotIsFresh(void);
+#endif
 void pitotStartCalibration(void);
 float pitotGetAirspeed(void);
