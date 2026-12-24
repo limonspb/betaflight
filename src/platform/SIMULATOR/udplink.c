@@ -15,6 +15,12 @@
 
 #include "udplink.h"
 
+#ifdef SITL_REPLAY_WALLCLOCK
+// Test only: the replay waits until a thread is done with its packet (sitl.c)
+void sitlReplayPacketDone(int port);
+static __thread int replayDonePort;
+#endif
+
 int udpInit(udpLink_t* link, const char* addr, int port, bool isServer)
 {
     int one = 1;
@@ -71,6 +77,14 @@ static int recvNow(udpLink_t* link, void* data, size_t size)
 
 int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    // Back for the next packet: done with the last one
+    if (replayDonePort) {
+        sitlReplayPacketDone(replayDonePort);
+        replayDonePort = 0;
+    }
+#endif
+
     // Queued already: no wait. Else wait for it, unless timeout_ms is 0
     int ret = recvNow(link, data, size);
     if (ret < 0 && timeout_ms > 0) {
@@ -87,5 +101,10 @@ int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
         }
         ret = recvNow(link, data, size);
     }
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (ret >= 0) {
+        replayDonePort = link->port;
+    }
+#endif
     return ret;
 }
