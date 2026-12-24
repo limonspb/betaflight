@@ -28,6 +28,16 @@
 #include "drivers/dshot.h"
 #include "drivers/dshot_command.h"
 
+// The 216-byte lockstep packet supplies mechanical RPM instead of an electrical period.
+static inline float sitlMotorPeriodUs(float rpm, uint8_t poles)
+{
+    const float erpm = fabsf(rpm) * (poles * 0.5f);
+    if (poles < MOTOR_POLE_COUNT_MIN || !floatIsFinite(erpm)) {
+        return floatNan();
+    }
+    return erpm <= 60000000.0f / (511 << 7) ? 0.0f : 60000000.0f / erpm;
+}
+
 // DShot encodes the electrical period in microseconds with a 3-bit exponent and a 9-bit mantissa.
 static inline uint16_t sitlDshotPeriod(float periodUs)
 {

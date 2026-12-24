@@ -25,6 +25,15 @@ extern "C" {
 #include "sitl_dshot.h"
 }
 
+TEST(SitlDshotUnittest, MotorRpmToElectricalPeriod)
+{
+    EXPECT_FLOAT_EQ(0, sitlMotorPeriodUs(0, 14));
+    EXPECT_FLOAT_EQ(1000, sitlMotorPeriodUs(-10000, 12));
+    EXPECT_FLOAT_EQ(500, sitlMotorPeriodUs(10000, 24));
+    EXPECT_FALSE(floatIsFinite(sitlMotorPeriodUs(10000, 2)));
+    EXPECT_FALSE(floatIsFinite(sitlMotorPeriodUs(NAN, 14)));
+}
+
 TEST(SitlDshotUnittest, ElectricalPeriod)
 {
     EXPECT_EQ(0xfff, sitlDshotPeriod(0));

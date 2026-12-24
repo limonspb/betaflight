@@ -34,6 +34,17 @@ or in an MSYS2 UCRT64 shell (`pacman -S make git python openssl mingw-w64-ucrt-x
 
 Run `obj/betaflight_<version>_SITL.exe --ip 127.0.0.1` (static, no DLLs needed).
 
+### Lockstep
+With `--lockstep`, FDM timestamps drive the scheduler after boot. Wait for a reply before sending the next packet.
+SITL blocks arming (`NOSIM`) until the first advancing flight packet. No packets means no clock progress.
+
+A sender can append one or two 32-bit unsigned integers after the magnetic field vector in `fdm_packet`.
+Bit 0 of the first word marks idle packets that advance lockstep time while keeping arming disabled.
+Bit 1 pauses the clock. The optional second word is the cumulative RC packet count for lockstep.
+Senders that count RC packets wrap from `UINT32_MAX` to 1. Zero is reserved for senders without a count.
+In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
+as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
+
 ### Optional motor RPM
 
 Build with `make TARGET=SITL OPTIONS=ENABLE_SITL_RPM=1`. Run in a separate directory.
@@ -51,6 +62,11 @@ Send zero for a stopped motor and NaN for a missing reading. Each motor needs a 
 reading before arming. Telemetry only activates when the packet covers all configured motors.
 Existing senders can keep their current packets. MSP motor settings report the configured value
 even when no simulator is connected.
+
+Electrical periods start at byte 192 without the lockstep words. Senders using the two
+lockstep words can append four or eight mechanical speeds in RPM at byte 200 (216 or
+232 bytes total). A 200-byte packet carries the two words only.
+Both speed formats use the same bidirectional DShot decoder.
 
 ### settings
 to avoid simulation speed slow down, suggest to set some settings belows:
@@ -97,6 +113,7 @@ After startup, advance the replay clock by at least one microsecond and send a s
 Send the next state packet within 500 ms to apply sensor values. After a longer gap, the first packet sets timing again.
 `--instance n` adds `10 * n` to both ports.
 The Blackbox writer opens the file in a separate thread, so the first logged frame can differ between runs.
+Replay and `--lockstep` cannot be used together.
 
 ### OSD
 Build with `OPTIONS=ENABLE_SITL_OSD=1` to send the OSD over MSP DisplayPort. Example for UART2 (`tcp://127.0.0.1:5762`):
