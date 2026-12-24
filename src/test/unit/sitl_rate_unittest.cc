@@ -228,3 +228,256 @@ TEST(SitlRateUnittest, ClockIsMonotonicAcrossRateChanges)
     sitlClockUpdate(&clock, &pause, &rate, 3000, resumeNs);
     EXPECT_EQ(3000u, clock.simNs);
 }
+
+TEST(SitlRateUnittest, FlaggedPauseIsAtOnce)
+{
+    sitlPause_t pause = {};
+
+    EXPECT_FALSE(sitlPauseUpdateFlagged(&pause, false, 0.001, 0.001));
+    // The first flagged packet pauses, timestamps moving or not
+    EXPECT_TRUE(sitlPauseUpdateFlagged(&pause, true, 0.001, 0.001));
+    EXPECT_TRUE(pause.paused);
+    EXPECT_FALSE(sitlPauseUpdateFlagged(&pause, true, 0.0, 0.001));
+    EXPECT_FALSE(sitlPauseUpdateFlagged(&pause, true, 0.5, 1.0));
+    EXPECT_TRUE(pause.paused);
+    // The first packet without the flag resumes, even with the timestamp standing
+    EXPECT_TRUE(sitlPauseUpdateFlagged(&pause, false, 0.0, 0.001));
+    EXPECT_FALSE(pause.paused);
+    EXPECT_FALSE(pause.flagged);
+    // then the detection works as without flags
+    EXPECT_FALSE(sitlPauseUpdateFlagged(&pause, false, 0.0, 0.05));
+    EXPECT_TRUE(sitlPauseUpdateFlagged(&pause, false, 0.0, 0.05));
+    EXPECT_TRUE(pause.paused);
+}
+
+TEST(SitlRateUnittest, FlaggedPauseStopsTheClockAtOnce)
+{
+    sitlClock_t clock = {};
+    sitlPause_t pause = {};
+    double rate = 1.0;
+
+    sitlClockUpdate(&clock, &pause, &rate, 1000, 1000000);
+    EXPECT_EQ(1000u, clock.simNs);
+    sitlPauseUpdateFlagged(&pause, true, 0.000001, 0.000001);
+    sitlClockUpdate(&clock, &pause, &rate, 50000, 1000000);
+    EXPECT_EQ(1000u, clock.simNs);
+    sitlPauseUpdateFlagged(&pause, false, 0.000001, 0.000001);
+    sitlClockUpdate(&clock, &pause, &rate, 51000, 1000000);
+    EXPECT_EQ(2000u, clock.simNs);
+}
+
+TEST(SitlRateUnittest, NoFlagsIsTheDetectionAlone)
+{
+    // A simulator that never sets the flag: the same as sitlPauseUpdate, step for step
+    sitlPause_t a = {};
+    sitlPause_t b = {};
+    const double steps[][2] = {
+        { 0.001, 0.001 }, { 0.0, 0.03 }, { 0.0, 0.03 }, { 0.0, 0.03 }, { 0.0, 0.03 }, { 0.0, 0.2 },
+        { 0.001, 0.001 }, { -1.0, 0.001 }, { 0.0, 0.1 }, { 0.002, 0.001 },
+    };
+    for (const auto &step : steps) {
+        EXPECT_EQ(sitlPauseUpdate(&a, step[0], step[1]), sitlPauseUpdateFlagged(&b, false, step[0], step[1]));
+        EXPECT_EQ(a.paused, b.paused);
+        EXPECT_EQ(a.stillRealTime, b.stillRealTime);
+    }
+}
+
+// Lockstep (--lockstep): the clock moves only with the FDM timestamps
+
+static const uint64_t cycleNs = 1000 * 1000;  // 1 kHz
+
+TEST(SitlLockstepUnittest, FirstTimestampRunsOneCycle)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 500 * 1000 * 1000);
+
+    // A large first timestamp (SITL restarted mid-flight) does not run all the time before it
+    EXPECT_EQ(SITL_LOCKSTEP_REBASE, sitlLockstepUpdate(&lockstep, 1234.5, cycleNs));
+    EXPECT_EQ(501000000u, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, AdvancesOnlyByTimestamps)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 10.0, cycleNs);
+    const uint64_t startNs = lockstep.targetNs;
+
+    double t = 10.0;
+    for (unsigned i = 1; i <= 1000; i++) {
+        t += 0.001;
+        EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, t, cycleNs));
+        EXPECT_EQ(startNs + i * 1000000ULL, lockstep.targetNs);
+    }
+    // A partial cycle counts too
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, t + 0.00025, cycleNs));
+    EXPECT_EQ(startNs + 1000250000ULL, lockstep.targetNs);
+    // Any step up to a second
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, t + 1.00025, cycleNs));
+    EXPECT_EQ(startNs + 2000250000ULL, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, RepeatDoesNotAdvance)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 1.0, cycleNs);
+    sitlLockstepUpdate(&lockstep, 1.001, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+
+    for (unsigned i = 0; i < 5; i++) {
+        EXPECT_EQ(SITL_LOCKSTEP_REPEAT, sitlLockstepUpdate(&lockstep, 1.001, cycleNs));
+        EXPECT_EQ(targetNs, lockstep.targetNs);
+    }
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 1.002, cycleNs));
+    EXPECT_EQ(targetNs + 1000000, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, OldPacketIsARepeat)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 100.0, cycleNs);
+    sitlLockstepUpdate(&lockstep, 100.5, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+
+    // A duplicate or out-of-order packet up to a second old: no time, and the next step counts from the newest
+    EXPECT_EQ(SITL_LOCKSTEP_REPEAT, sitlLockstepUpdate(&lockstep, 100.499, cycleNs));
+    EXPECT_EQ(SITL_LOCKSTEP_REPEAT, sitlLockstepUpdate(&lockstep, 99.5, cycleNs));
+    EXPECT_EQ(targetNs, lockstep.targetNs);
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 100.501, cycleNs));
+    EXPECT_EQ(targetNs + 1000000, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, GoingBackRebases)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 100.0, cycleNs);
+    sitlLockstepUpdate(&lockstep, 100.5, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+
+    // The simulator restarted (more than a second back): one cycle, never back
+    EXPECT_EQ(SITL_LOCKSTEP_REBASE, sitlLockstepUpdate(&lockstep, 0.01, cycleNs));
+    EXPECT_EQ(targetNs + cycleNs, lockstep.targetNs);
+    // and the new timestamps move it from there
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 0.02, cycleNs));
+    EXPECT_EQ(targetNs + cycleNs + 10000000, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, JumpOverASecondRebases)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 5.0, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 6.0, cycleNs));
+    EXPECT_EQ(targetNs + 1000000000, lockstep.targetNs);
+    EXPECT_EQ(SITL_LOCKSTEP_REBASE, sitlLockstepUpdate(&lockstep, 7.001, cycleNs));
+    EXPECT_EQ(targetNs + 1000000000 + cycleNs, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, PausedPacketsHoldTheClock)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 5.0, cycleNs);
+    sitlLockstepUpdate(&lockstep, 5.001, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+
+    // Paused with the timestamps running: no time
+    sitlLockstepHold(&lockstep, 5.002);
+    sitlLockstepHold(&lockstep, 5.5);
+    EXPECT_EQ(targetNs, lockstep.targetNs);
+    // and the first step after counts from the last paused one
+    EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 5.501, cycleNs));
+    EXPECT_EQ(targetNs + 1000000, lockstep.targetNs);
+}
+
+TEST(SitlLockstepUnittest, NotANumberIsARepeat)
+{
+    sitlLockstep_t lockstep;
+    sitlLockstepInit(&lockstep, 0);
+    sitlLockstepUpdate(&lockstep, 5.0, cycleNs);
+    const uint64_t targetNs = lockstep.targetNs;
+    volatile double big = 1e308;
+    const double inf = big * 10.0;
+
+    EXPECT_EQ(SITL_LOCKSTEP_REPEAT, sitlLockstepUpdate(&lockstep, inf - inf, cycleNs));
+    EXPECT_EQ(SITL_LOCKSTEP_REPEAT, sitlLockstepUpdate(&lockstep, inf, cycleNs));
+    EXPECT_EQ(targetNs, lockstep.targetNs);
+}
+
+// The main loop as sitl.c runs it: the gyro task runs when due, then the clock moves to its next start
+static unsigned runTo(uint64_t *nowUs, uint32_t *nextGyroUs, uint32_t periodUs, uint64_t targetNs)
+{
+    unsigned cycles = 0;
+    while (true) {
+        if ((int32_t)(*nextGyroUs - (uint32_t)*nowUs) <= 0) {
+            cycles++;
+            *nextGyroUs += periodUs;
+        }
+        uint64_t nextUs = sitlLockstepNextUs(*nowUs, *nextGyroUs);
+        if (nextUs == *nowUs) {
+            nextUs++;
+        }
+        if (nextUs * 1000 > targetNs) {
+            return cycles;
+        }
+        *nowUs = nextUs;
+    }
+}
+
+static void expectCyclesPerStep(uint32_t periodUs, double stepS, const unsigned *expected, unsigned perSecond)
+{
+    sitlLockstep_t lockstep;
+    uint64_t nowUs = 0xFFFF0000ULL;  // the scheduler's 32-bit time wraps during the run
+    uint32_t nextGyroUs = (uint32_t)nowUs + periodUs;
+    sitlLockstepInit(&lockstep, nowUs * 1000);
+
+    // The first packet: one cycle
+    double t = 77.0;
+    EXPECT_EQ(SITL_LOCKSTEP_REBASE, sitlLockstepUpdate(&lockstep, t, periodUs * 1000ULL));
+    EXPECT_EQ(1u, runTo(&nowUs, &nextGyroUs, periodUs, lockstep.targetNs));
+
+    for (unsigned i = 0; i < 100; i++) {
+        t = 77.0 + (i + 1) * stepS;
+        sitlLockstepUpdate(&lockstep, t, periodUs * 1000ULL);
+        EXPECT_EQ(expected[i % 4], runTo(&nowUs, &nextGyroUs, periodUs, lockstep.targetNs)) << "step " << i;
+    }
+
+    // A second of any steps runs the loop rate's cycles
+    unsigned cycles = 0;
+    const unsigned n = (unsigned)(1.0 / stepS + 0.5);
+    const double t0 = t;
+    for (unsigned i = 0; i < n; i++) {
+        t = t0 + (i + 1) * stepS;
+        sitlLockstepUpdate(&lockstep, t, periodUs * 1000ULL);
+        cycles += runTo(&nowUs, &nextGyroUs, periodUs, lockstep.targetNs);
+    }
+    EXPECT_EQ(perSecond, cycles);
+}
+
+TEST(SitlLockstepUnittest, CyclesPerStepAtTheLoopRate)
+{
+    const unsigned one[4] = { 1, 1, 1, 1 };
+    expectCyclesPerStep(1000, 0.001, one, 1000);       // 1 kHz, 1 ms steps
+    const unsigned ten[4] = { 10, 10, 10, 10 };
+    expectCyclesPerStep(1000, 0.010, ten, 1000);       // idle steps
+    const unsigned quarter[4] = { 0, 0, 0, 1 };
+    expectCyclesPerStep(1000, 0.00025, quarter, 1000); // partial steps add up
+    const unsigned eight[4] = { 8, 8, 8, 8 };
+    expectCyclesPerStep(125, 0.001, eight, 8000);      // 8 kHz
+    const unsigned two[4] = { 2, 2, 2, 2 };
+    expectCyclesPerStep(500, 0.001, two, 2000);        // 2 kHz
+}
+
+TEST(SitlLockstepUnittest, NextIsTheGyroStart)
+{
+    EXPECT_EQ(2000u, sitlLockstepNextUs(1000, 2000));
+    EXPECT_EQ(1000u, sitlLockstepNextUs(1000, 1000));  // due: stay
+    EXPECT_EQ(1000u, sitlLockstepNextUs(1000, 500));   // late: stay
+    // across the scheduler's 32-bit wrap
+    EXPECT_EQ(0x100000010ULL, sitlLockstepNextUs(0xFFFFFFF0ULL, 0x10));
+}

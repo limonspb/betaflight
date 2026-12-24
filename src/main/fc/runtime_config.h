@@ -75,6 +75,12 @@ typedef enum {
 #endif
 } armingDisableFlags_e;
 
+#if ENABLE_SIMULATOR_LOCKSTEP
+// the simulator keeps SITL running with no flight (FDM flag SITL_FDM_FLAG_IDLE). SITL has no BST: its bit,
+// shown as NOSIM (the Configurator's own list still says BST)
+#define ARMING_DISABLED_NO_SIMULATOR ARMING_DISABLED_BST
+#endif
+
 #if ENABLE_TAILSITTER
 #define ARMING_DISABLE_FLAGS_COUNT (LOG2(ARMING_DISABLED_TAIL_MODE) + 1)
 #else
