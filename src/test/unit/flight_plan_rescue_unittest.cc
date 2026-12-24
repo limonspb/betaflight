@@ -582,6 +582,38 @@ TEST_F(FlightPlanRescueTest, StageThenEngageDispatchesRescuePlan)
     EXPECT_NEAR(g_lastTarget.targetEfM.z, kDefaultReturnAltM, 0.1f);
 }
 
+TEST_F(FlightPlanRescueTest, CancellationOrDisarmBeforeEngagementLeavesTheStoredMission)
+{
+    addWaypoint(0, metresToLonUnits(85), 12000, WAYPOINT_TYPE_FLYOVER);
+    for (auto cancel : {flightPlanNavCancelStagedRescue, flightPlanNavResetFlight}) {
+        ASSERT_TRUE(flightPlanNavStageRescuePlan());
+        cancel();
+        flightPlanNavEngage();
+
+        ASSERT_TRUE(flightPlanNavIsFlyingMission());
+        ASSERT_TRUE(g_lastTarget.valid);
+        EXPECT_NEAR(g_lastTarget.targetEfM.x, 85.0f, 0.1f);
+        flightPlanNavDisengage();
+    }
+}
+
+TEST_F(FlightPlanRescueTest, CancellingStagedRescuePreservesGuidedAndFlyingRescue)
+{
+    waypoint_t hold = {};
+    hold.altitude = 12000;
+    hold.type = WAYPOINT_TYPE_HOLD;
+    hold.duration = UINT16_MAX;
+    ASSERT_TRUE(flightPlanNavSetGuidedPlan(&hold, 1, 0.0f));
+    ASSERT_TRUE(flightPlanNavStageRescuePlan());
+    flightPlanNavCancelStagedRescue();
+    flightPlanNavEngage();
+    ASSERT_TRUE(flightPlanNavIsGuided());
+
+    ASSERT_TRUE(flightPlanNavStageRescuePlan());
+    flightPlanNavCancelStagedRescue();
+    EXPECT_TRUE(flightPlanNavIsRescuePlanActive());
+}
+
 TEST_F(FlightPlanRescueTest, StagedRescueBeatsStagedGuided)
 {
     addWaypoint(500000, 500000, 99999, WAYPOINT_TYPE_FLYOVER);
