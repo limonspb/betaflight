@@ -86,6 +86,7 @@
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
 #include "flight/tailsitter.h"
+#include "flight/tailsitter_landing.h"
 
 #include "io/beeper.h"
 #include "io/gps.h"
@@ -197,6 +198,12 @@ MAYBE_UNUSED static inline bool launchOwnsAircraft(void)
 // A wing holds a position by circling it, which it cannot do without holding its height as well.
 MAYBE_UNUSED static inline bool altHoldSelected(void)
 {
+#if ENABLE_TAILSITTER
+    // Substituted AUX values during stage one cannot release hover power.
+    if (tailsitterActive() && !rxAreFlightChannelsValid()) {
+        return FLIGHT_MODE(ALT_HOLD_MODE);
+    }
+#endif
     return IS_RC_MODE_ACTIVE(BOXALTHOLD) || IS_RC_MODE_ACTIVE(BOXPOSHOLD);
 }
 
@@ -623,6 +630,10 @@ void disarm(flightLogDisarmReason_e reason)
         DISABLE_ARMING_FLAG(ARMED); // disarm now
         lastDisarmTimeUs = micros();
         launchWingDisarm();
+#if ENABLE_TAILSITTER && defined(USE_ALTITUDE_HOLD)
+        // A local descent can run without an active flight plan.
+        tailsitterLandingReset();
+#endif
 #if ENABLE_FLIGHT_PLAN
         flightPlanNavResetFlight();
 #endif
@@ -1065,6 +1076,29 @@ bool processRx(timeUs_t currentTimeUs)
     return true;
 }
 
+static void updateAngleMode(void)
+{
+    if ((IS_RC_MODE_ACTIVE(BOXANGLE)
+        || failsafeIsActive()
+#ifdef USE_ALTITUDE_HOLD
+        || FLIGHT_MODE(ALT_HOLD_MODE)
+#endif
+#ifdef USE_POSITION_HOLD
+        || FLIGHT_MODE(POS_HOLD_MODE)
+#endif
+#if defined(USE_WING) && defined(USE_LAUNCH_WING)
+        || FLIGHT_MODE(LAUNCH_MODE)
+#endif
+        ) && (sensors(SENSOR_ACC))) {
+        // bumpless transfer to Level mode
+        if (!FLIGHT_MODE(ANGLE_MODE)) {
+            ENABLE_FLIGHT_MODE(ANGLE_MODE);
+        }
+    } else {
+        DISABLE_FLIGHT_MODE(ANGLE_MODE);
+    }
+}
+
 void processRxModes(timeUs_t currentTimeUs)
 {
     static bool armedBeeperOn = false;
@@ -1144,27 +1178,10 @@ void processRxModes(timeUs_t currentTimeUs)
         processRcAdjustments(currentControlRateProfile);
     }
 
-    bool canUseHorizonMode = true;
-    if ((IS_RC_MODE_ACTIVE(BOXANGLE)
-        || failsafeIsActive()
-#ifdef USE_ALTITUDE_HOLD
-        || FLIGHT_MODE(ALT_HOLD_MODE)
-#endif
-#ifdef USE_POSITION_HOLD
-        || FLIGHT_MODE(POS_HOLD_MODE)
-#endif
-#if defined(USE_WING) && defined(USE_LAUNCH_WING)
-        || FLIGHT_MODE(LAUNCH_MODE)
-#endif
-        ) && (sensors(SENSOR_ACC))) {
-        // bumpless transfer to Level mode
-        canUseHorizonMode = false;
-
-        if (!FLIGHT_MODE(ANGLE_MODE)) {
-            ENABLE_FLIGHT_MODE(ANGLE_MODE);
-        }
-    } else {
-        DISABLE_FLIGHT_MODE(ANGLE_MODE); // failsafe support
+    // A hover hold can hand back to ACRO on this very sample.
+    const bool deferAngle = tailsitterUsesHoverFrame();
+    if (!deferAngle) {
+        updateAngleMode();
     }
 
 #if defined(USE_GPS_RESCUE) && !ENABLE_RESCUE_PLAN
@@ -1362,7 +1379,11 @@ void processRxModes(timeUs_t currentTimeUs)
     }
 #endif
 
-    if (IS_RC_MODE_ACTIVE(BOXHORIZON) && canUseHorizonMode && sensors(SENSOR_ACC)) {
+    if (deferAngle) {
+        updateAngleMode();
+    }
+
+    if (IS_RC_MODE_ACTIVE(BOXHORIZON) && !FLIGHT_MODE(ANGLE_MODE) && sensors(SENSOR_ACC)) {
         DISABLE_FLIGHT_MODE(ANGLE_MODE);
         if (!FLIGHT_MODE(HORIZON_MODE)) {
             ENABLE_FLIGHT_MODE(HORIZON_MODE);
