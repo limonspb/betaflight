@@ -51,6 +51,7 @@ extern "C" {
     #include "sensors/acceleration.h"
     #include "flight/pid.h"
     #include "flight/tailsitter.h"
+    #include "flight/tailsitter_heading.h"
     #include "pg/tailsitter.h"
 
     #include "sensors/gyro.h"
@@ -93,7 +94,10 @@ extern "C" {
     bool accIsCalibrationComplete(void) { return true; }
     bool sensors(uint32_t mask) { return mask == SENSOR_ACC; }
     bool imuAttitudeIsFresh(timeUs_t) { return true; }
-    failsafePhase_e failsafePhase(void) { return FAILSAFE_IDLE; }
+    bool imuIsHeadingValid(void) { return false; }
+    failsafePhase_e failsafePhase(void) {
+        return stageTwo && FLIGHT_MODE(AUTOPILOT_MODE) ? FAILSAFE_AUTOPILOT : FAILSAFE_IDLE;
+    }
     bool isLaunchControlActive(void) { return false; }
     bool wasThrottleRaised(void) { return false; }
     bool autopilotIsLanding(void) { return false; }
@@ -426,13 +430,8 @@ protected:
         checkHoverEdge(1390, angle);
     }
 
-    void interruptHover(bool angle, boxId_e owner, bool held, float bank = 0, float pitch = 0) {
-        rcRaw[AUX1] = 1900;
-        rcRaw[AUX2] = angle ? 1900 : 1100;
-        receive(1010, true);
-        ASSERT_TRUE(tailsitterInHover());
+    void selectOwner(boxId_e owner) {
         stageTwo = owner == BOXFAILSAFE;
-        rcRaw[AUX1] = held ? 1900 : 1100;
         if (!stageTwo) {
             modeActivationConditionsMutable(5)->modeId = owner;
             rcRaw[AUX6] = 1900;
@@ -442,9 +441,18 @@ protected:
             flightModeFlags |= FAILSAFE_MODE;
         } else {
             ASSERT_TRUE(IS_RC_MODE_ACTIVE(owner));
-            if (owner == BOXLAUNCH) {
-                flightModeFlags |= LAUNCH_MODE;
-            }
+        }
+    }
+
+    void interruptHover(bool angle, boxId_e owner, bool held, float bank = 0, float pitch = 0) {
+        rcRaw[AUX1] = 1900;
+        rcRaw[AUX2] = angle ? 1900 : 1100;
+        receive(1010, true);
+        ASSERT_TRUE(tailsitterInHover());
+        rcRaw[AUX1] = held ? 1900 : 1100;
+        selectOwner(owner);
+        if (owner == BOXLAUNCH) {
+            flightModeFlags |= LAUNCH_MODE;
         }
         tick(1020000);
         ASSERT_FALSE(tailsitterActive());
@@ -515,6 +523,75 @@ TEST_F(TailsitterLinkTest, LaunchToHoverOnOneLiveSampleIsANewRequest)
         interruptHover(angle, BOXLAUNCH, false);
         checkHoverEdge(1030, angle);
     }
+}
+
+TEST_F(TailsitterLinkTest, WingLegHandsBackPhysicalAxesBeforeTheFirstPidUpdate)
+{
+    for (bool angle : {false, true}) {
+        for (auto owner : {BOXAUTOPILOT, BOXGPSRESCUE, BOXFAILSAFE}) {
+            SetUp();
+            rMat.m[NWU_U][X] = 0;
+            rMat.m[NWU_U][Z] = 1;
+            rcRaw[AUX2] = angle ? 1900 : 1100;
+            receive(1010, true);
+            // Both switch Rescue and link-loss Rescue use the plan controller.
+            rcRaw[AUX1] = 1900;
+            selectOwner(owner);
+            flightModeFlags |= ANGLE_MODE | AUTOPILOT_MODE | ALT_HOLD_MODE | POS_HOLD_MODE;
+            tick(1020000);
+            ASSERT_TRUE(tailsitterInCruise());
+
+            checkHeldSwitch(angle);
+        }
+    }
+}
+
+TEST_F(TailsitterLinkTest, MissionToHoverOnOneLiveSampleIsANewRequest)
+{
+    for (bool angle : {false, true}) {
+        SetUp();
+        rMat.m[NWU_U][X] = 0;
+        rMat.m[NWU_U][Z] = 1;
+        rcRaw[AUX2] = angle ? 1900 : 1100;
+        receive(1010, true);
+        flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE | POS_HOLD_MODE;
+        tick(1020000);
+        ASSERT_TRUE(tailsitterInCruise());
+
+        checkHoverEdge(1030, angle);
+    }
+}
+
+TEST_F(TailsitterLinkTest, CruiseInhibitDoesNotBlockNavigationOrRearming)
+{
+    rMat.m[NWU_U][X] = 0;
+    rMat.m[NWU_U][Z] = 1;
+    receive(1010, true);
+    selectHover(true);
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
+    tick(1020000);
+    flightModeFlags = ANGLE_MODE | ALT_HOLD_MODE | POS_HOLD_MODE;
+    EXPECT_FALSE(tailsitterHoverRequested()); // verticalNavigation reads this before PID.
+    tick(1030000);
+    EXPECT_TRUE(tailsitterInCruise());
+
+    flightModeFlags = 0;
+    armingFlags = 0;
+    EXPECT_TRUE(tailsitterHoverRequested());
+    tick(1040000);
+    armingFlags = ARMED;
+    EXPECT_EQ(TAILSITTER_RC_HOVER, tailsitterRcFrame());
+
+    selectHover(false);
+    tick(1050000);
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
+    selectHover(true);
+    tick(1060000);
+    ASSERT_TRUE(tailsitterInCruise());
+    tailsitterSetNav(1070000, true, 0, 0, 0, 0.5f);
+    tick(1070000);
+    EXPECT_TRUE(command.navigation);
+    EXPECT_TRUE(tailsitterActive());
 }
 
 TEST_F(TailsitterLinkTest, StageOnePreservesFlightBoxesUntilFailsafe)

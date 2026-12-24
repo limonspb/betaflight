@@ -31,6 +31,15 @@ extern "C" {
     #include "io/gps.h"
     #include "pg/autopilot.h"
     #include "pg/flight_plan.h"
+#if ENABLE_TAILSITTER
+    #include "common/maths.h"
+    #include "flight/autopilot_wing.h"
+    #include "flight/tailsitter.h"
+    static bool s_tailsitterAvailable, s_tailsitterConfigured;
+    bool tailsitterConfigured(void) { return s_tailsitterConfigured; }
+    bool autopilotVtolAvailable(void) { return s_tailsitterAvailable; }
+    uint16_t flightPlanNavHoverOrbitPeriodDs(uint16_t) { return 425; }
+#endif
     #include "flight/flight_plan_nav.h"
     #include "pg/pg_ids.h"
     #include "telemetry/mavlink_mission.h"
@@ -99,6 +108,9 @@ protected:
     std::vector<mavlink_message_t> sent;
 
     void SetUp() override {
+#if ENABLE_TAILSITTER
+        s_tailsitterAvailable = s_tailsitterConfigured = true;
+#endif
         flightModeFlags = 0;
         stateFlags = 0;
         armingFlags = 0;
@@ -164,10 +176,11 @@ protected:
     // Drive one upload item and return the resulting item write.
     void sendItem(uint16_t seq, uint16_t command, uint16_t total,
                   float param1 = 0.0f, int32_t lat = 0, int32_t lon = 0, float alt = 0.0f,
-                  float param4 = 0.0f, float param2 = 0.0f, float param3 = 0.0f) {
+                  float param4 = 0.0f, float param2 = 0.0f, float param3 = 0.0f,
+                  uint8_t frame = MAV_FRAME_GLOBAL_INT, uint8_t autocontinue = 1) {
         mavlink_message_t msg;
         mavlink_msg_mission_item_int_pack(GCS_SYS, GCS_COMP, &msg,
-            1, 0, seq, MAV_FRAME_GLOBAL_INT, command, /*current*/ 0, /*autocontinue*/ 1,
+            1, 0, seq, frame, command, /*current*/ 0, autocontinue,
             param1, param2, param3, param4, lat, lon, alt, MAV_MISSION_TYPE_MISSION);
         (void)total;
         feed(msg);
@@ -183,6 +196,9 @@ protected:
 
 TEST_F(MavlinkMissionTest, StoredVerticalActionsRequireSupportBeforeDownload)
 {
+#if ENABLE_TAILSITTER
+    s_tailsitterAvailable = false;
+#endif
     flightPlanConfig_t *plan = flightPlanConfigMutable();
     plan->waypointCount = 1;
     mavlink_message_t request;
@@ -702,6 +718,288 @@ TEST_F(MavlinkMissionTest, DownloadSendsReturnToLaunchWithoutCoordinates)
     EXPECT_EQ(it.x, 0);
     EXPECT_EQ(it.y, 0);
     EXPECT_EQ(it.z, 0.0f);
+}
+
+
+TEST_F(MavlinkMissionTest, DownloadRejectsUnknownStoredActionBeforeSendingAnyItems)
+{
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 2;
+    plan->waypoints[0] = makeWaypoint(100, 200, 1200, WAYPOINT_TYPE_TAKEOFF);
+    plan->waypoints[1] = makeWaypoint(300, 400, 0, WAYPOINT_TYPE_COUNT);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    EXPECT_EQ(countOfType(MAVLINK_MSG_ID_MISSION_COUNT), 0);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+}
+
+#if ENABLE_TAILSITTER
+
+TEST_F(MavlinkMissionTest, TailSitterActionsRoundTrip)
+{
+    const float unspecified = std::numeric_limits<float>::quiet_NaN();
+    sendCount(4);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 4, unspecified, 100, 200, 25.0f,
+        unspecified, VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT, unspecified, MAV_FRAME_GLOBAL_RELATIVE_ALT);
+    sendItem(1, MAV_CMD_DO_VTOL_TRANSITION, 4, MAV_VTOL_STATE_FW, INT32_MAX, INT32_MAX,
+        unspecified, 0.0f, 0.0f, 0.0f, MAV_FRAME_MISSION);
+    sendItem(2, MAV_CMD_DO_VTOL_TRANSITION, 4, MAV_VTOL_STATE_MC);
+    sendItem(3, MAV_CMD_NAV_VTOL_LAND, 4, NAV_VTOL_LAND_OPTIONS_DEFAULT, 300, 400, 100.0f,
+        unspecified, unspecified, unspecified, MAV_FRAME_GLOBAL);
+
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    mavlink_mission_ack_t accepted;
+    mavlink_msg_mission_ack_decode(ack, &accepted);
+    EXPECT_EQ(accepted.type, MAV_MISSION_ACCEPTED);
+    EXPECT_EQ(s_saveCalls, 1);
+
+    const flightPlanConfig_t *plan = flightPlanConfig();
+    ASSERT_EQ(plan->waypointCount, 4);
+    EXPECT_EQ(plan->waypoints[0].type, WAYPOINT_TYPE_VTOL_TAKEOFF);
+    EXPECT_EQ(plan->waypoints[0].altitude, 12500);
+    EXPECT_EQ(plan->waypoints[1].type, WAYPOINT_TYPE_TRANSITION_TO_CRUISE);
+    EXPECT_EQ(plan->waypoints[1].latitude, 0);
+    EXPECT_EQ(plan->waypoints[1].longitude, 0);
+    EXPECT_EQ(plan->waypoints[1].altitude, 0);
+    EXPECT_EQ(plan->waypoints[2].type, WAYPOINT_TYPE_TRANSITION_TO_HOVER);
+    EXPECT_EQ(plan->waypoints[3].type, WAYPOINT_TYPE_VTOL_LAND);
+    EXPECT_EQ(plan->waypoints[3].altitude, 10000);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    const mavlink_message_t *count = lastOfType(MAVLINK_MSG_ID_MISSION_COUNT);
+    ASSERT_NE(count, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_count_get_count(count), 4);
+
+    const uint16_t commands[] = {
+        MAV_CMD_NAV_VTOL_TAKEOFF, MAV_CMD_DO_VTOL_TRANSITION, MAV_CMD_DO_VTOL_TRANSITION, MAV_CMD_NAV_VTOL_LAND,
+    };
+    for (uint16_t seq = 0; seq < 4; seq++) {
+        mavlink_msg_mission_request_int_pack(GCS_SYS, GCS_COMP, &request, 1, 0, seq, MAV_MISSION_TYPE_MISSION);
+        feed(request);
+        const mavlink_message_t *item = lastOfType(MAVLINK_MSG_ID_MISSION_ITEM_INT);
+        ASSERT_NE(item, nullptr);
+        mavlink_mission_item_int_t downloaded;
+        mavlink_msg_mission_item_int_decode(item, &downloaded);
+        EXPECT_EQ(downloaded.seq, seq);
+        EXPECT_EQ(downloaded.command, commands[seq]);
+        if (seq == 1 || seq == 2) {
+            EXPECT_EQ(downloaded.frame, MAV_FRAME_MISSION);
+            EXPECT_FLOAT_EQ(downloaded.param1, seq == 1 ? MAV_VTOL_STATE_FW : MAV_VTOL_STATE_MC);
+            EXPECT_FLOAT_EQ(downloaded.param2, 0.0f);
+            EXPECT_EQ(downloaded.x, 0);
+            EXPECT_EQ(downloaded.y, 0);
+            EXPECT_FLOAT_EQ(downloaded.z, 0.0f);
+        } else {
+            EXPECT_EQ(downloaded.frame, MAV_FRAME_GLOBAL);
+            EXPECT_TRUE(floatIsNan(downloaded.param4));
+            if (seq == 3) {
+                EXPECT_TRUE(floatIsNan(downloaded.param3));
+            }
+            EXPECT_EQ(downloaded.x, plan->waypoints[seq].latitude);
+            EXPECT_EQ(downloaded.y, plan->waypoints[seq].longitude);
+            EXPECT_FLOAT_EQ(downloaded.z, seq == 0 ? 125.0f : 100.0f);
+        }
+    }
+}
+
+TEST_F(MavlinkMissionTest, UnassignedWingKeepsNumericAliasesSeparateFromExplicitTransitions)
+{
+    s_tailsitterConfigured = false;
+    sendCount(2);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 2, 0.0f, 100, 200, 125.0f, 180.0f);
+    sendItem(1, MAV_CMD_NAV_VTOL_LAND, 2, 0.0f, 300, 400, 100.0f);
+    const auto *plan = flightPlanConfig();
+    ASSERT_EQ(2, plan->waypointCount);
+    EXPECT_EQ(WAYPOINT_TYPE_TAKEOFF, plan->waypoints[0].type);
+    EXPECT_EQ(WAYPOINT_TYPE_LAND, plan->waypoints[1].type);
+
+    sendCount(2);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 2, MAV_VTOL_STATE_MC);
+    sendItem(1, MAV_CMD_NAV_VTOL_LAND, 2, 0.0f, 300, 400, 100.0f);
+    const auto *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(nullptr, ack);
+    EXPECT_EQ(MAV_MISSION_UNSUPPORTED, mavlink_msg_mission_ack_get_type(ack));
+    EXPECT_EQ(WAYPOINT_TYPE_TAKEOFF, plan->waypoints[0].type);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_MC);
+    ASSERT_EQ(1, plan->waypointCount);
+    EXPECT_EQ(WAYPOINT_TYPE_TRANSITION_TO_HOVER, plan->waypoints[0].type);
+}
+
+TEST_F(MavlinkMissionTest, UnsupportedTailSitterActionsKeepTheStoredPlan)
+{
+    const float unspecified = std::numeric_limits<float>::quiet_NaN();
+    sendCount(1);
+    sendItem(0, MAV_CMD_NAV_WAYPOINT, 1, 0.0f, 100, 200, 125.0f);
+    ASSERT_EQ(flightPlanConfig()->waypointCount, 1);
+
+    const auto expectRejected = [&](uint8_t result) {
+        const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+        ASSERT_NE(ack, nullptr);
+        EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), result);
+        ASSERT_EQ(flightPlanConfig()->waypointCount, 1);
+        EXPECT_EQ(flightPlanConfig()->waypoints[0].type, WAYPOINT_TYPE_FLYBY);
+        EXPECT_EQ(s_saveCalls, 1);
+        sent.clear();
+    };
+    sent.clear();
+
+    sendCount(1);
+    s_tailsitterAvailable = false;
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_MC);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+    s_tailsitterAvailable = true;
+
+    sendCount(2);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 2, MAV_VTOL_STATE_MC);
+    s_tailsitterAvailable = false;
+    sendItem(1, MAV_CMD_NAV_WAYPOINT, 2, 0.0f, 300, 400, 125.0f);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+    s_tailsitterAvailable = true;
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_TRANSITION_TO_MC);
+    expectRejected(MAV_MISSION_INVALID_PARAM1);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, unspecified);
+    expectRejected(MAV_MISSION_INVALID_PARAM1);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_FW, 0, 0, 0.0f, 0.0f, 1.0f);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 1, 0.0f, 100, 200, 125.0f, unspecified);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(2);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 2, 0.0f, 100, 200, 125.0f, unspecified);
+    sendItem(1, MAV_CMD_DO_VTOL_TRANSITION, 2, MAV_VTOL_STATE_MC);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_FW, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+        MAV_FRAME_MISSION, 0);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_FW, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f,
+        MAV_FRAME_LOCAL_NED);
+    expectRejected(MAV_MISSION_UNSUPPORTED_FRAME);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_NAV_VTOL_LAND, 1, NAV_VTOL_LAND_OPTIONS_DEFAULT, 300, 400, 100.0f,
+        90.0f, 0.0f, unspecified);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_NAV_VTOL_LAND, 1, NAV_VTOL_LAND_OPTIONS_DEFAULT, 300, 400, 100.0f,
+        unspecified, 0.0f, 120.0f);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(2);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 2, MAV_VTOL_STATE_FW);
+    sendItem(1, MAV_CMD_NAV_VTOL_LAND, 2, NAV_VTOL_LAND_OPTIONS_DEFAULT, 300, 400, 100.0f,
+        unspecified, unspecified, unspecified, MAV_FRAME_GLOBAL);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_NAV_VTOL_LAND, 1, NAV_VTOL_LAND_OPTIONS_FW_APPROACH, 300, 400, 100.0f,
+        unspecified, 0.0f, unspecified);
+    expectRejected(MAV_MISSION_UNSUPPORTED);
+}
+
+TEST_F(MavlinkMissionTest, ExplicitHoverOrbitUsesItsOwnPeriodAndRadiusUntilCruise)
+{
+    sendCount(4);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 4, MAV_VTOL_STATE_MC);
+    sendItem(1, MAV_CMD_NAV_LOITER_TURNS, 4, 2.0f, 100, 200, 15.0f);
+    sendItem(2, MAV_CMD_DO_VTOL_TRANSITION, 4, MAV_VTOL_STATE_FW);
+    sendItem(3, MAV_CMD_NAV_LOITER_TURNS, 4, 2.0f, 300, 400, 15.0f);
+    ASSERT_EQ(flightPlanConfig()->waypointCount, 4);
+    EXPECT_EQ(flightPlanConfig()->waypoints[1].duration, 850);
+    EXPECT_EQ(flightPlanConfig()->waypoints[3].duration, 500);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    for (uint16_t seq = 0; seq < 4; ++seq) {
+        mavlink_msg_mission_request_int_pack(GCS_SYS, GCS_COMP, &request, 1, 0, seq, MAV_MISSION_TYPE_MISSION);
+        feed(request);
+        const mavlink_message_t *item = lastOfType(MAVLINK_MSG_ID_MISSION_ITEM_INT);
+        ASSERT_NE(item, nullptr);
+        mavlink_mission_item_int_t it;
+        mavlink_msg_mission_item_int_decode(item, &it);
+        ASSERT_EQ(seq, it.seq);
+        if (seq == 1 || seq == 3) {
+            EXPECT_EQ(it.command, MAV_CMD_NAV_LOITER_TURNS);
+            EXPECT_FLOAT_EQ(2.0f, it.param1);
+            EXPECT_FLOAT_EQ(seq == 1 ? -8.0f : 60.0f, it.param3);
+        }
+    }
+}
+
+TEST_F(MavlinkMissionTest, HoverFigureEightCannotBeDownloadedAsAnOrdinaryLoiter)
+{
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 2;
+    plan->waypoints[0] = makeWaypoint(0, 0, 0, WAYPOINT_TYPE_TRANSITION_TO_HOVER);
+    plan->waypoints[1] = makeWaypoint(100, 200, 12500, WAYPOINT_TYPE_HOLD);
+    plan->waypoints[1].pattern = WAYPOINT_PATTERN_FIGURE8;
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+}
+
+TEST_F(MavlinkMissionTest, HoverOnlyTakeoffCannotBeDownloadedAsAutomaticChangeover)
+{
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 1;
+    plan->waypoints[0] = makeWaypoint(100, 200, 12500, WAYPOINT_TYPE_VTOL_TAKEOFF);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+
+    EXPECT_EQ(countOfType(MAVLINK_MSG_ID_MISSION_COUNT), 0);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+}
+
+#endif
+
+TEST_F(MavlinkMissionTest, ExistingVehicleMappingsPreserveTakeoffAndLandButRejectTransition)
+{
+#if ENABLE_TAILSITTER
+    s_tailsitterAvailable = false;
+#endif
+    sendCount(2);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 2, 0.0f, 100, 200, 125.0f, 180.0f);
+    sendItem(1, MAV_CMD_NAV_VTOL_LAND, 2, 0.0f, 300, 400, 100.0f);
+    const flightPlanConfig_t *plan = flightPlanConfig();
+    ASSERT_EQ(plan->waypointCount, 2);
+    EXPECT_EQ(plan->waypoints[0].type, WAYPOINT_TYPE_TAKEOFF);
+    EXPECT_EQ(plan->waypoints[1].type, WAYPOINT_TYPE_LAND);
+
+    sendCount(1);
+    sendItem(0, MAV_CMD_DO_VTOL_TRANSITION, 1, MAV_VTOL_STATE_FW, 0, 0, 0.0f, 0.0f, 0.0f, MAV_FRAME_MISSION);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+    EXPECT_EQ(plan->waypointCount, 2);
 }
 
 TEST_F(MavlinkMissionTest, DownloadGivesTheRadiusTheOrbitIsFlownAt)

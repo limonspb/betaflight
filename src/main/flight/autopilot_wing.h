@@ -24,6 +24,23 @@
 
 #ifdef USE_WING
 
+#if ENABLE_TAILSITTER
+bool autopilotVtolAvailable(void);
+
+typedef struct hoverTarget_s {
+    vector2_t positionM;
+    vector2_t velocityMps;
+    float altitudeM;
+    float climbMps;
+    float rateLimitMps;
+    bool hover;
+    bool holdXY;
+    bool pilot;
+    vector2_t pilotTilt;
+    bool landing;
+} hoverTarget_t;
+#endif
+
 extern float autopilotAngle[RP_AXIS_COUNT]; // degrees
 
 void autopilotInit(void);

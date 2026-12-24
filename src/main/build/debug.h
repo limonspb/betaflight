@@ -227,6 +227,7 @@ typedef enum {
     DEBUG_PB04,
 #if ENABLE_TAILSITTER
     DEBUG_TAILSITTER,
+    DEBUG_TAILSITTER_HEADING,
 #endif
     DEBUG_COUNT
 } debugType_e;

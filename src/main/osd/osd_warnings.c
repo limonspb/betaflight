@@ -410,6 +410,11 @@ void renderOsdWarning(char *warningText, bool *blinking, uint8_t *displayAttr)
         && FLIGHT_MODE(AUTOPILOT_MODE)
         && flightPlanNavGetAbortReason() != FP_ABORT_NONE) {
         switch (flightPlanNavGetAbortReason()) {
+#if ENABLE_TAILSITTER
+        case FP_ABORT_FRAME:
+            tfp_sprintf(warningText, "WP FRAME");
+            break;
+#endif
         case FP_ABORT_ESTIMATOR:
             tfp_sprintf(warningText, "WP GPS LOST");
             break;
@@ -433,6 +438,15 @@ void renderOsdWarning(char *warningText, bool *blinking, uint8_t *displayAttr)
         *blinking = true;
         return;
     }
+
+#if ENABLE_TAILSITTER
+    if (osdWarnGetState(OSD_WARNING_AUTOPILOT_ABORT) && FLIGHT_MODE(AUTOPILOT_MODE) && flightPlanNavVerticalUnavailable()) {
+        tfp_sprintf(warningText, "WING LAND");
+        *displayAttr = DISPLAYPORT_SEVERITY_WARNING;
+        *blinking = true;
+        return;
+    }
+#endif
 
 #ifndef USE_WING
     // Waypoint capture confirmations ("WP3 SET" / "WP2 DELETED" / "WP FULL").

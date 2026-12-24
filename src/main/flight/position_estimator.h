@@ -61,6 +61,9 @@ static inline vector2_t positionEstimateHorizontalM(const positionEstimate3d_t *
 typedef enum {
     POS_EST_CONSUMER_ALTHOLD = 0,
     POS_EST_CONSUMER_POSHOLD,
+#if ENABLE_TAILSITTER
+    POS_EST_CONSUMER_LANDING,
+#endif
     POS_EST_CONSUMER_COUNT
 } positionEstimatorConsumer_e;
 

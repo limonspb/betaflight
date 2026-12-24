@@ -918,7 +918,7 @@ static void osdElementAverageCellVoltage(osdElementParms_t *element)
 
 static void osdElementCompassBar(osdElementParms_t *element)
 {
-    memcpy(element->buff, compassBar + osdGetHeadingIntoDiscreteDirections(DECIDEGREES_TO_DEGREES(attitude.values.yaw), 16), 9);
+    memcpy(element->buff, compassBar + osdGetHeadingIntoDiscreteDirections(DECIDEGREES_TO_DEGREES(imuControlAttitude().values.yaw), 16), 9);
     element->buff[9] = 0;
 }
 
@@ -1231,8 +1231,10 @@ static void osdElementFlymode(osdElementParms_t *element)
         if (!FLIGHT_MODE(FAILSAFE_MODE)) {
             if (state == TS_RATE_RECOVERY) {
                 strcpy(element->buff, "RATE");
-            } else if (state == TS_ABORTED) {
+            } else if (state == TS_ABORTED || tailsitterNavFailed()) {
                 strcpy(element->buff, "ABRT");
+            } else if (tailsitterHoldUnavailable()) {
+                strcpy(element->buff, "LOSS");
             }
         }
         if (state != TS_RATE_RECOVERY && state != TS_ABORTED) {
@@ -1287,7 +1289,7 @@ static void osdElementGpsHomeDirection(osdElementParms_t *element)
                 direction = lrintf(gpsLapTimerData.dirToPoint * 0.1f); // Convert from centidegree to degree and round to nearest
             }
 #endif
-            element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(direction - attitude.values.yaw));
+            element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(direction - imuControlAttitude().values.yaw));
         } else {
             element->buff[0] = SYM_OVER_HOME;
         }
@@ -1471,7 +1473,7 @@ static void osdElementWpDirection(osdElementParms_t *element)
         osdPutHyphen(element);
         return;
     }
-    element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(bearingDeci - attitude.values.yaw));
+    element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(bearingDeci - imuControlAttitude().values.yaw));
     element->buff[1] = 0;
 }
 
@@ -1783,7 +1785,7 @@ static void osdElementMotorDiagnostics(osdElementParms_t *element)
 
 static void osdElementNumericalHeading(osdElementParms_t *element)
 {
-    const int heading = DECIDEGREES_TO_DEGREES(attitude.values.yaw);
+    const int heading = DECIDEGREES_TO_DEGREES(imuControlAttitude().values.yaw);
     tfp_sprintf(element->buff, "%c%03d", osdGetDirectionSymbolFromHeading(heading), heading);
 }
 

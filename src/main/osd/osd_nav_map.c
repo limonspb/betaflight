@@ -124,6 +124,10 @@ static bool waypointIsPositional(const waypoint_t *wp)
     case WAYPOINT_TYPE_HOLD:
     case WAYPOINT_TYPE_LAND:
     case WAYPOINT_TYPE_TAKEOFF:
+#if ENABLE_TAILSITTER
+    case WAYPOINT_TYPE_VTOL_TAKEOFF:
+    case WAYPOINT_TYPE_VTOL_LAND:
+#endif
         return true;
     default:
         return false;
@@ -455,7 +459,7 @@ static void prepareFrame(void)
     if (positionValid) {
         GPS_distance2d(&GPS_home_llh, &gpsSol.llh, &craft);
     }
-    const int headingDeg = wrapDeg360(DECIDEGREES_TO_DEGREES((int32_t)attitude.values.yaw));
+    const int headingDeg = wrapDeg360(DECIDEGREES_TO_DEGREES((int32_t)imuControlAttitude().values.yaw));
 
     // orientation: heading-up turns the map with the aircraft's nose, so home
     // sits at the top of the map exactly when the craft faces home

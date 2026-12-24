@@ -24,6 +24,7 @@
 #if ENABLE_TAILSITTER
 
 #include "common/maths.h"
+#include "pg/autopilot.h"
 #include "pg/pg_ids.h"
 #include "pg/tailsitter.h"
 
@@ -36,6 +37,9 @@ PG_RESET_TEMPLATE(tailsitterConfig_t, tailsitterConfig,
     .rateToCruise = 30,
     .minAirspeedMps = 0,
     .pilotOrientation = TAILSITTER_BELLY,
+    .rthVertical = 1,
+    .minThrottle = 65,
+    .crashAngleDeg = 70,
 );
 
 void validateTailsitterConfig(void)
@@ -44,10 +48,13 @@ void validateTailsitterConfig(void)
     if (config->pilotOrientation > TAILSITTER_RIGHT_WING) {
         config->pilotOrientation = TAILSITTER_BELLY;
     }
+    config->rthVertical = config->rthVertical == 1;
     config->thrustTrimDeg = constrain(config->thrustTrimDeg, TAILSITTER_THRUST_TRIM_MIN, TAILSITTER_THRUST_TRIM_MAX);
     config->hoverAngleDeg = constrain(config->hoverAngleDeg, TAILSITTER_HOVER_ANGLE_MIN, TAILSITTER_HOVER_ANGLE_MAX);
     config->rateToHover = constrain(config->rateToHover, TAILSITTER_RATE_TO_HOVER_MIN, TAILSITTER_RATE_TO_HOVER_MAX);
     config->rateToCruise = constrain(config->rateToCruise, TAILSITTER_RATE_TO_CRUISE_MIN, TAILSITTER_RATE_TO_CRUISE_MAX);
+    config->crashAngleDeg = MIN(config->crashAngleDeg, TAILSITTER_CRASH_ANGLE_MAX);
+    config->minThrottle = MIN(config->minThrottle, TAILSITTER_MIN_THROTTLE_MAX);
     config->minAirspeedMps = constrain(config->minAirspeedMps, TAILSITTER_MIN_AIRSPEED_MIN, TAILSITTER_MIN_AIRSPEED_MAX);
 }
 

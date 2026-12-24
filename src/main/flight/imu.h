@@ -97,10 +97,15 @@ bool imuQuaternionHeadfreeOffsetSet(void);
 void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v);
 #if ENABLE_TAILSITTER
 bool imuAttitudeIsFresh(timeUs_t now);
-#endif
-#if ENABLE_TAILSITTER
+timeUs_t imuAttitudeSampleTimeUs(void);
+attitudeEulerAngles_t imuControlAttitude(void);
 attitudeEulerAngles_t imuPilotAttitude(void);
 #else
+static inline attitudeEulerAngles_t imuControlAttitude(void)
+{
+    return attitude;
+}
+
 static inline attitudeEulerAngles_t imuPilotAttitude(void)
 {
     return attitude;

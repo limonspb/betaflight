@@ -54,6 +54,10 @@ acc_t acc;
 matrix33_t rMat;
 gpsSolutionData_t gpsSol;
 
+#if ENABLE_TAILSITTER
+static bool onTail;
+bool tailsitterActive(void) { return onTail; }
+#endif
 static uint32_t enabledSensors = 0;
 static bool rfHealthy = false;
 static float rfAltCm = 0.0f;
@@ -160,9 +164,11 @@ protected:
         positionConfigMutable()->altitude_source = ALTITUDE_SOURCE_RANGEFINDER_PREFER;
         positionConfigMutable()->altitude_prefer_baro = 100;
         positionConfigMutable()->rangefinder_max_range_cm = 400;
+#ifndef USE_WING
         posHoldConfigMutable()->positionSource = POSHOLD_SOURCE_AUTO;
         posHoldConfigMutable()->opticalflowQualityMin = 30;
         posHoldConfigMutable()->opticalflowMaxRange = 400;
+#endif
 
         positionEstimatorInit();
     }
@@ -790,6 +796,22 @@ TEST_F(OpticalFlowFusionTest, HealthyFlowWaivesTheHeading)
     EXPECT_FALSE(positionEstimatorIsHeadingRequired());
 }
 
+#if ENABLE_TAILSITTER
+TEST_F(OpticalFlowFusionTest, BodyZFlowCannotReplaceHeadingOnTheTail)
+{
+    enabledSensors |= SENSOR_GPS;
+    presentFlowSample(0, 0, true, true);
+    stepEstimator(5);
+    ASSERT_TRUE(positionEstimatorIsValidXY());
+    onTail = true;
+    EXPECT_TRUE(positionEstimatorIsHeadingRequired());
+    presentFlowSample(1, 1, true, true);
+    stepEstimator(20);
+    EXPECT_TRUE(positionEstimatorIsHeadingRequired());
+    EXPECT_NEAR(0.0f, positionEstimatorGetEstimate()->velocity.v[ENU_N], 1.0f);
+    onTail = false;
+}
+#else
 TEST_F(OpticalFlowFusionTest, GpsOnlySourceNeedsAHeadingWithFlowFitted)
 {
     enabledSensors |= SENSOR_GPS;
@@ -800,6 +822,8 @@ TEST_F(OpticalFlowFusionTest, GpsOnlySourceNeedsAHeadingWithFlowFitted)
     ASSERT_TRUE(positionEstimatorIsValidXY());
     EXPECT_TRUE(positionEstimatorIsHeadingRequired());
 }
+
+#endif
 
 TEST_F(OpticalFlowFusionTest, ValidSampleMovesTheVelocityEstimate)
 {

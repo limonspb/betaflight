@@ -58,6 +58,13 @@ static inline bool waypointIsVtol(uint8_t type)
     return type >= WAYPOINT_TYPE_VTOL_LAND && type <= WAYPOINT_TYPE_VTOL_TAKEOFF;
 }
 
+#if ENABLE_TAILSITTER
+static inline bool waypointIsTransition(waypointType_e type)
+{
+    return type == WAYPOINT_TYPE_TRANSITION_TO_HOVER || type == WAYPOINT_TYPE_TRANSITION_TO_CRUISE;
+}
+#endif
+
 typedef enum {
     WAYPOINT_PATTERN_NONE = 0,      // station-keep at the hold point
     WAYPOINT_PATTERN_ORBIT,

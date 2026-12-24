@@ -2990,7 +2990,7 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
 
         if (state == FP_NAV_ABORTED) {
             static const char * const abortNames[] = {
-                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT",
+                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT", "UNSUPPORTED WAYPOINT",
             };
             const flightPlanAbortReason_e reason = flightPlanNavGetAbortReason();
             cliPrintLinef("  abort reason: %s", (reason < ARRAYLEN(abortNames)) ? abortNames[reason] : "UNKNOWN");
@@ -3130,7 +3130,12 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
         }
     }
     if (!typeFound || !flightPlanActionSupported(type)) {
-        cliPrintErrorLinef(cmdName, "INVALID TYPE. USE: FLYOVER, FLYBY, HOLD, LAND, TAKEOFF, ALT_CHANGE, DELAY, YAW_RATE, RTL");
+        cliPrintErrorLinef(cmdName,
+            "INVALID TYPE. USE: FLYOVER, FLYBY, HOLD, LAND, TAKEOFF, ALT_CHANGE, DELAY, YAW_RATE, RTL"
+#if ENABLE_TAILSITTER
+            ", VTOL_TAKEOFF, VTOL_LAND, TRANSITION_TO_HOVER, TRANSITION_TO_CRUISE"
+#endif
+        );
         return;
     }
 
@@ -9144,6 +9149,12 @@ static void cliExit(const bool reboot)
     // incase a motor was left running during motortest, clear it here
     mixerResetDisarmedMotors();
 
+#if ENABLE_TAILSITTER && ENABLE_FLIGHT_PLAN
+    // A non-rebooting CLI session can edit the stored mission in place.
+    if (!reboot) {
+        flightPlanNavUpdateVtol();
+    }
+#endif
     if (reboot) {
         cliReboot();
     }

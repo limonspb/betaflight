@@ -65,6 +65,8 @@ namespace {
 struct NavCommand {
     bool active;
     vector3_t targetEfM;
+    vector2_t velocity;
+    float speedMps;
     float acceptanceRadiusM;
     uint8_t track;
     vector2_t trackStartEfM;
@@ -112,11 +114,13 @@ int32_t latUnits(float metres)
 
 extern "C" {
 
-void positionNavSetTargetEf(const vector3_t *targetPosEfM, float, float acceptanceRadiusM, float, bool,
+void positionNavSetTargetEf(const vector3_t *targetPosEfM, float speedMps, float acceptanceRadiusM, float, bool,
                             positionNavReachedCallbackFn, void *)
 {
     g_nav.active = true;
     g_nav.targetEfM = *targetPosEfM;
+    g_nav.velocity = {};
+    g_nav.speedMps = speedMps;
     g_nav.acceptanceRadiusM = acceptanceRadiusM;
     g_nav.track = NAV_TRACK_POINT;
     g_setTargetCalls++;
@@ -150,19 +154,27 @@ const positionNavCommand_t *positionNavGetActiveCommand(void)
     static positionNavCommand_t cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.active = g_nav.active;
+    cmd.track = g_nav.track;
     cmd.targetPosEfM = g_nav.targetEfM;
     cmd.includeAltitude = true;
     return &cmd;
 }
 
-void positionNavMoveTargetEf(const vector3_t *) {}
+bool positionNavTargetReached(void)
+{
+    const vector2_t here = positionEstimateHorizontalM(&g_estimate);
+    const auto &target = g_nav.targetEfM;
+    return g_nav.active && hypotf(here.x - target.x, here.y - target.y) <= g_nav.acceptanceRadiusM;
+}
+float positionNavGetVerticalRateLimitCmS(void) { return g_nav.vertRateMps * 100.0f; }
+void positionNavMoveTargetEf(const vector3_t *target) { g_nav.targetEfM = *target; }
 void positionNavLowerTargetAltitude(float) {}
 void positionNavStartAfresh(void) {}
 void positionNavSetAutoClearOnReach(bool) {}
 void positionNavSetAccelLimits(float, float) {}
 void positionNavSetApproachDecel(float, float) {}
 float positionNavApproachSpeedMps(float cruiseSpeedMps, float, float) { return cruiseSpeedMps; }
-void positionNavSetVelocityFeedforward(const vector2_t *) {}
+void positionNavSetVelocityFeedforward(const vector2_t *velocity) { g_nav.velocity = *velocity; }
 void positionNavSetAltitudeArrivalRequired(bool) {}
 void positionNavSetSettleTimeout(float) {}
 void positionNavSetMaxAngle(float) {}
@@ -297,6 +309,7 @@ protected:
         rescueCfg->minStartDistM = 100;
         rescueCfg->altitudeMode = GPS_RESCUE_ALT_MODE_FIXED;
         rescueCfg->initialClimbM = 10;
+        autopilotConfigMutable()->waypointHoldRadius = 200;
         rescueCfg->ascendRate = 300;
         rescueCfg->returnAltitudeM = 50;
         rescueCfg->descendRate = 200;
@@ -1419,3 +1432,7 @@ TEST_F(FlightPlanNavWingTest, AnRtlItemFliesTheRescueReturnWithoutLeavingTheMiss
     EXPECT_EQ(FP_NAV_TARGETING, flightPlanNavGetState());
     EXPECT_NEAR(50.0f, g_nav.targetEfM.v[ENU_U], 0.1f);
 }
+
+#if ENABLE_TAILSITTER
+#include "flight_plan_nav_tailsitter_tests.h"
+#endif

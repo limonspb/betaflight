@@ -86,6 +86,7 @@
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
 #include "flight/tailsitter.h"
+#include "flight/tailsitter_landing.h"
 
 #include "io/beeper.h"
 #include "io/gps.h"
@@ -197,6 +198,12 @@ MAYBE_UNUSED static inline bool launchOwnsAircraft(void)
 // A wing holds a position by circling it, which it cannot do without holding its height as well.
 MAYBE_UNUSED static inline bool altHoldSelected(void)
 {
+#if ENABLE_TAILSITTER
+    // Substituted AUX values during stage one cannot release hover power.
+    if (tailsitterActive() && !rxAreFlightChannelsValid()) {
+        return FLIGHT_MODE(ALT_HOLD_MODE);
+    }
+#endif
     return IS_RC_MODE_ACTIVE(BOXALTHOLD) || IS_RC_MODE_ACTIVE(BOXPOSHOLD);
 }
 
@@ -623,6 +630,10 @@ void disarm(flightLogDisarmReason_e reason)
         DISABLE_ARMING_FLAG(ARMED); // disarm now
         lastDisarmTimeUs = micros();
         launchWingDisarm();
+#if ENABLE_TAILSITTER && defined(USE_ALTITUDE_HOLD)
+        // A local descent can run without an active flight plan.
+        tailsitterLandingReset();
+#endif
 #if ENABLE_FLIGHT_PLAN
         flightPlanNavResetFlight();
 #endif
@@ -1243,6 +1254,10 @@ void processRxModes(timeUs_t currentTimeUs)
         autopilotRequested = FLIGHT_MODE(AUTOPILOT_MODE);
     }
 
+#if ENABLE_TAILSITTER
+    const bool keepMission = tailsitterActive() && FLIGHT_MODE(AUTOPILOT_MODE) && !isAltitudeAvailable();
+#endif
+
     // Before the hold modes: AUTOPILOT_MODE activates both, so they must see
     // its state from the same cycle.
     if (ARMING_FLAG(ARMED)
@@ -1253,14 +1268,23 @@ void processRxModes(timeUs_t currentTimeUs)
         && autopilotRequested
         && sensors(SENSOR_ACC)
         && ((sensors(SENSOR_GPS) && STATE(GPS_FIX)) || missionKeepsWithoutFix())
-        // waypoints carry altitude; without altitude data the mission must not run
+#if ENABLE_TAILSITTER
+        && (isAltitudeAvailable() || keepMission)
+#else
         && isAltitudeAvailable()
+#endif
         && wasThrottleRaised()) {
         if (!FLIGHT_MODE(AUTOPILOT_MODE)) {
             ENABLE_FLIGHT_MODE(AUTOPILOT_MODE);
             flightPlanNavEngage();
         }
+#if ENABLE_TAILSITTER
+        if (!keepMission) {
+            flightPlanNavUpdate(currentTimeUs);
+        }
+#else
         flightPlanNavUpdate(currentTimeUs);
+#endif
     } else {
         if (FLIGHT_MODE(AUTOPILOT_MODE)) {
             DISABLE_FLIGHT_MODE(AUTOPILOT_MODE);
@@ -1324,8 +1348,13 @@ void processRxModes(timeUs_t currentTimeUs)
         && sensors(SENSOR_ACC)
         // and this platform actually has an altitude control law
         && autopilotAltitudeControlAvailable()
-        // and we have altitude data
+        // Require altitude on entry. A transient estimate gap must not
+        // release an established pilot hover to a low throttle stick.
+#if ENABLE_TAILSITTER
+        && (isAltitudeAvailable() || (tailsitterActive() && FLIGHT_MODE(ALT_HOLD_MODE)))
+#else
         && isAltitudeAvailable()
+#endif
         // but not until throttle is raised
         && wasThrottleRaised()) {
         if (!FLIGHT_MODE(ALT_HOLD_MODE)) {
