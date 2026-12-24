@@ -56,29 +56,36 @@ int udpSend(udpLink_t* link, const void* data, size_t size)
     return sendto(link->fd, (const char *)data, size, 0, (struct sockaddr *)&link->si, sizeof(link->si));
 }
 
-int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
+static int recvNow(udpLink_t* link, void* data, size_t size)
 {
-    fd_set fds;
-    struct timeval tv;
-
-    FD_ZERO(&fds);
-    FD_SET(link->fd, &fds);
-
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000UL;
-
-    if (select(link->fd+1, &fds, NULL, NULL, &tv) != 1) {
-        return -1;
-    }
-
-    socklen_t len = sizeof(link->si);;
-    int ret;
-    ret = recvfrom(link->fd, (char *)data, size, 0, (struct sockaddr *)&link->si, &len);
+    socklen_t len = sizeof(link->si);
+    int ret = recvfrom(link->fd, (char *)data, size, 0, (struct sockaddr *)&link->si, &len);
 #ifdef _WIN32
     // Windows fails a datagram larger than the buffer, POSIX truncates it
     if (ret < 0 && WSAGetLastError() == WSAEMSGSIZE) {
         ret = size;
     }
 #endif
+    return ret;
+}
+
+int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
+{
+    // Queued already: no wait. Else wait for it, unless timeout_ms is 0
+    int ret = recvNow(link, data, size);
+    if (ret < 0 && timeout_ms > 0) {
+        fd_set fds;
+        struct timeval tv;
+        FD_ZERO(&fds);
+        FD_SET(link->fd, &fds);
+
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000UL;
+
+        if (select(link->fd+1, &fds, NULL, NULL, &tv) != 1) {
+            return -1;
+        }
+        ret = recvNow(link, data, size);
+    }
     return ret;
 }
