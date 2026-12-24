@@ -401,6 +401,14 @@ void schedulerInit(void)
     }
 }
 
+#if ENABLE_SIMULATOR_LOCKSTEP
+// When the gyro task is next due: a lockstep simulator moves its clock there
+uint32_t schedulerGetNextGyroCycles(void)
+{
+    return lastTargetCycles + desiredPeriodCycles;
+}
+#endif
+
 static timeDelta_t taskNextStateTime;
 
 FAST_CODE void schedulerSetNextStateTime(timeDelta_t nextStateTime)
