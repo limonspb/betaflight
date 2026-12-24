@@ -37,6 +37,8 @@
 #define TAILSITTER_RATE_TO_CRUISE_MAX 180
 #define TAILSITTER_MIN_AIRSPEED_MIN 0
 #define TAILSITTER_MIN_AIRSPEED_MAX 100
+#define TAILSITTER_MIN_THROTTLE_MAX 100
+#define TAILSITTER_CRASH_ANGLE_MAX 90
 
 typedef enum {
     TAILSITTER_BELLY,
@@ -51,6 +53,9 @@ typedef struct tailsitterConfig_s {
     uint8_t rateToCruiseDps;
     uint8_t minAirspeedMps;
     uint8_t pilotOrientation;
+    uint8_t gpsRescueVtolLand;
+    uint8_t minThrottlePercent;
+    uint8_t crashAngleDeg;
 } tailsitterConfig_t;
 
 PG_DECLARE(tailsitterConfig_t, tailsitterConfig);

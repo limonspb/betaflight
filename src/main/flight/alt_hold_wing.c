@@ -38,6 +38,11 @@
 #include "flight/position.h"
 #include "flight/position_estimator.h"
 #include "flight/position_nav.h"
+#if ENABLE_TAILSITTER
+#include "flight/hover_sticks.h"
+#include "flight/tailsitter.h"
+#include "flight/tailsitter_landing.h"
+#endif
 
 #include "rx/rx.h"
 #include "pg/autopilot.h"
@@ -55,6 +60,10 @@ typedef struct {
     float targetAltitudeCm;
     float targetVelocityCmS;
     float emergencyDescentRateCmS;  // > 0 while an emergency descent has been commanded
+#if ENABLE_TAILSITTER
+    bool hovering;
+    bool captured;
+#endif
     landingWingTouchdown_t touchdown;
 } altHoldState_t;
 
@@ -71,7 +80,7 @@ void altHoldSetEmergencyDescent(bool active, float rateCmS)
 }
 
 // A failsafe or an emergency descent comes down to land where it is.
-static bool descending(void)
+bool altHoldDescending(void)
 {
     return failsafeIsActive() || altHold.emergencyDescentRateCmS > 0.0f;
 }
@@ -90,6 +99,11 @@ static float altHoldMaxClimbRate(void)
 static void altHoldReset(void)
 {
     resetAltitudeControl();
+#if ENABLE_TAILSITTER
+    altHold.hovering = false;
+    altHold.captured = false;
+    autopilotClearAltHoldHoverThrottle();
+#endif
     altHold.targetAltitudeCm = getAltitudeCmControl();
     altHold.targetVelocityCmS = 0.0f;
 }
@@ -110,6 +124,10 @@ static void altHoldProcessTransitions(void)
     } else {
         if (altHold.isActive) {
             resetAltitudeControl();
+#if ENABLE_TAILSITTER
+            tailsitterLandingLocal(false, 0, NULL, 0);
+            autopilotClearAltHoldHoverThrottle();
+#endif
             landingWingTouchdownReset(&altHold.touchdown);
             autopilotWingClearLimits(AP_WING_LIMITS_DESCENT);
         }
@@ -117,13 +135,47 @@ static void altHoldProcessTransitions(void)
     }
 }
 
-// The pitch stick commands a climb rate and the altitude locks where it is centred; the throttle
-// stick is not used. Failsafe and an emergency descent ignore the sticks and descend.
+#if ENABLE_TAILSITTER
+static void updateHoverAltitude(timeUs_t taskIntervalUs)
+{
+    if (!altHold.hovering) {
+        altHold.hovering = true;
+        if (!altHold.captured) {
+            autopilotCaptureHoverThrottleForAltHold();
+            altHold.captured = true;
+        }
+        altHold.targetAltitudeCm = getAltitudeCmControl();
+    }
+
+    const float deadband = altHoldConfig()->deadband * 0.01f;
+    const float limit = altHoldGetClimbRateCmS();
+    const bool adjusting = deadband > 0 && calculateThrottleStatus() != THROTTLE_LOW;
+    altHold.targetVelocityCmS = adjusting ? limit * hoverClimbStick(rcCommand[THROTTLE], rcUsToThrottle(autopilotGetEffectiveHoverThrottlePwm()), deadband) : 0;
+    hoverAdvanceAltitude(&altHold.targetAltitudeCm, getAltitudeCmControl(), altHold.targetVelocityCmS, limit, US_TO_INTERVAL(taskIntervalUs));
+}
+#endif
+
+// In cruise the pitch stick commands climb. Emergency descent ignores the sticks.
 static void altHoldUpdateTargetAltitude(timeUs_t taskIntervalUs)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterInHover() && tailsitterPilotHold() && isAltitudeAvailable()) {
+        updateHoverAltitude(taskIntervalUs);
+        return;
+    }
+    altHold.hovering = false;
+    if (!tailsitterActive() || FLIGHT_MODE(AUTOPILOT_MODE) || altHoldDescending()) {
+        altHold.captured = false;
+        autopilotClearAltHoldHoverThrottle();
+    }
+    if (tailsitterActive() && !altHoldDescending()) {
+        altHold.targetAltitudeCm = getAltitudeCmControl();
+        altHold.targetVelocityCmS = 0;
+        return;
+    }
+#endif
     float stickFactor = 0.0f;
-
-    if (descending()) {
+    if (altHoldDescending()) {
         stickFactor = -1.0f;
     } else {
         const float deadband = altHoldConfig()->deadband / 100.0f;
@@ -145,14 +197,38 @@ static void altHoldUpdateTargetAltitude(timeUs_t taskIntervalUs)
 
 static void altHoldUpdate(timeUs_t taskIntervalUs)
 {
+#if ENABLE_TAILSITTER
+    const bool vertical = tailsitterActive();
+    const bool local = vertical && !tailsitterRateRecovery() && ARMING_FLAG(ARMED) && altHoldDescending() && !FLIGHT_MODE(AUTOPILOT_MODE);
+    const float sinkCmS = altHold.emergencyDescentRateCmS > 0 ? altHold.emergencyDescentRateCmS : altHoldMaxClimbRate();
+    if (tailsitterLandingLocal(local, micros(), &altHold.targetAltitudeCm, sinkCmS)) {
+        altHold.touchdown.contact = true;
+        disarm(DISARM_REASON_LANDING);
+        return;
+    }
+    if (local) {
+        landingWingTouchdownReset(&altHold.touchdown);
+        autopilotWingClearLimits(AP_WING_LIMITS_DESCENT);
+        altitudeControl(altHold.targetAltitudeCm, taskIntervalUs, 0, 0);
+        return;
+    }
+#endif
     if (altHoldMaxClimbRate() > 0.0f) {
         altHoldUpdateTargetAltitude(taskIntervalUs);
     }
 
+#if ENABLE_TAILSITTER
+    if (tailsitterActive() && !tailsitterInHover() && !positionNavHasActiveTarget()) {
+        altHold.targetAltitudeCm = getAltitudeCmControl();
+    }
+#endif
     float targetAltitudeCm = altHold.targetAltitudeCm;
     float targetAltitudeVelocity = altHold.targetVelocityCmS;
     float velLimitCmS = altHoldMaxClimbRate();
-    bool landing = descending();
+    bool landing = altHoldDescending();
+#if ENABLE_TAILSITTER
+    landing = landing && !vertical;
+#endif
 
     // A nav leg owns the vertical channel while one is flying, and states the altitude, rate and
     // rate cap it is commanding right now.

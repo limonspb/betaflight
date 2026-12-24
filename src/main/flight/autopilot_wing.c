@@ -42,12 +42,25 @@
 #include "flight/position.h"
 #include "flight/position_estimator.h"
 #include "flight/position_nav.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter.h"
+#include "flight/tailsitter_heading.h"
+#include "flight/tailsitter_landing.h"
+#include "flight/tailsitter_nav.h"
+#if ENABLE_FLIGHT_PLAN
+#include "flight/tailsitter_plan.h"
+#endif
+#endif
 #include "rx/rx.h"
 #include "scheduler/scheduler.h"
 #include "sensors/gyro.h"
 
 #include "pg/autopilot.h"
 #include "pg/autopilot_wing.h"
+#if ENABLE_TAILSITTER
+#include "pg/pos_hold.h"
+#include "pg/tailsitter.h"
+#endif
 #include "autopilot.h"
 
 #define WING_RESEED_GAP_US            200000  // a pause this long leaves the pitch and throttle state stale
@@ -106,6 +119,9 @@ typedef enum {
 typedef struct {
     bool engaged;
     bool sticksActive;
+#if ENABLE_TAILSITTER
+    bool hovering;
+#endif
     bool hasCentre;
     vector2_t centreCm;         // ENU, where the loiter flies without a nav target
     bool navActive;
@@ -127,6 +143,10 @@ void resetPositionControl(unsigned taskRateHz)
     UNUSED(taskRateHz);
     wingLat.engaged = false;
     wingLat.sticksActive = false;
+#if ENABLE_TAILSITTER
+    wingLat.hovering = false;
+    tailsitterPositionReset();
+#endif
     wingLat.hasCentre = false;
     wingLat.hasPointStart = false;
     wingLat.turnLatch = 0;
@@ -134,6 +154,9 @@ void resetPositionControl(unsigned taskRateHz)
 
 void autopilotInit(void)
 {
+#if ENABLE_TAILSITTER
+    hoverControlInit();
+#endif
     resetAltitudeControl();
     resetPositionControl(POSHOLD_TASK_RATE_HZ);
     for (int owner = 0; owner < AP_WING_LIMITS_OWNER_COUNT; owner++) {
@@ -210,6 +233,10 @@ bool autopilotWingMotorStopRequested(void)
 
 void resetAltitudeControl(void)
 {
+#if ENABLE_TAILSITTER
+    tailsitterNavReset();
+    imuSetTailsitterHeadingRecovery(false);
+#endif
     wingVert.engaged = false;
     wingVert.integralDeg = 0.0f;
     wingVert.turnPitchRateDps = 0.0f;
@@ -273,6 +300,61 @@ float autopilotWingAttitudePitchDeg(void)
     return -(attitude.values.pitch - currentPidProfile->angle_pitch_offset) / 10.0f;
 }
 
+#if ENABLE_TAILSITTER
+bool autopilotVtolAvailable(void)
+{
+    return isFixedWing();
+}
+
+static bool verticalNavigation(timeUs_t now, timeUs_t intervalUs, float altitudeCm, float climbCmS, float limitCmS)
+{
+    if (!tailsitterConfigured()) {
+        return false;
+    }
+    hoverTarget_t target = {
+        .hover = FLIGHT_MODE(FAILSAFE_MODE) || !rxAreFlightChannelsValid() ? tailsitterActive() : tailsitterHoverRequested(),
+        .holdXY = FLIGHT_MODE(POS_HOLD_MODE),
+        .altitudeM = altitudeCm * 0.01f,
+        .climbMps = climbCmS * 0.01f,
+        .rateLimitMps = limitCmS * 0.01f,
+    };
+    if (FLIGHT_MODE(AUTOPILOT_MODE)) {
+#if ENABLE_FLIGHT_PLAN
+        if (!tailsitterPlanTarget(&target)) {
+            tailsitterNavReset();
+            return tailsitterActive();
+        }
+        if (target.holdXY && !target.landing && positionNavHasActiveTarget()
+            && positionNavGetActiveCommand()->track == NAV_TRACK_POINT) {
+            target.altitudeM = altitudeCm * 0.01f;
+            target.climbMps = climbCmS * 0.01f;
+            target.rateLimitMps = limitCmS * 0.01f;
+        }
+#else
+        return false;
+#endif
+    } else if ((!target.hover && !tailsitterActive()) || !FLIGHT_MODE(ALT_HOLD_MODE)) {
+        tailsitterNavReset();
+        return false;
+    } else {
+        target.pilot = tailsitterInHover() && tailsitterPilotHold();
+        target.pilotTilt = tailsitterPilotTilt();
+    }
+
+    float throttle;
+    if (tailsitterNavUpdate(now, intervalUs, &target, &throttle)) {
+        wingVert.throttle = throttle;
+        wingVert.turnPitchRateDps = 0;
+        wingVert.integralDeg = 0;
+        wingVert.pitchDeg = 0;
+        wingVert.engaged = true;
+        wingVert.lastRunUs = now;
+        autopilotAngle[AI_PITCH] = 0;
+    }
+    return true;
+}
+#endif
+
 void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS)
 {
     const autopilotWingConfig_t *cfg = autopilotWingConfig();
@@ -280,6 +362,11 @@ void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targ
     currentLimits(&limits);
     const float dtS = US_TO_INTERVAL(taskIntervalUs);
     const timeUs_t nowUs = micros();
+#if ENABLE_TAILSITTER
+    if (verticalNavigation(nowUs, taskIntervalUs, targetAltitudeCm, targetAltitudeVelCmS, velLimitCmS)) {
+        return;
+    }
+#endif
     const float speedCmS = cfg->cruiseSpeed * 10.0f;
     const float maxClimbDeg = fminf(limits.pitchMaxDeg, cfg->maxClimbAngle);
     const float maxDiveDeg = fminf(-limits.pitchMinDeg, cfg->maxDiveAngle);
@@ -553,6 +640,21 @@ bool positionControl(void)
     const float dtS = US_TO_INTERVAL(autopilotTaskIntervalUs(TASK_PERIOD_HZ(POSHOLD_TASK_RATE_HZ)));
     const timeUs_t nowUs = micros();
 
+#if ENABLE_TAILSITTER
+    if (tailsitterInHover()) {
+        wingLat.hovering = true;
+        wingLat.rollDeg = autopilotAngle[AI_ROLL] = 0;
+        wingLat.lastRunUs = nowUs;
+        wingLat.engaged = tailsitterPositionControl(nowUs);
+        return wingLat.engaged;
+    }
+    if (wingLat.hovering) {
+        wingLat.hovering = false;
+        wingLat.hasPointStart = false;
+        wingLat.turnLatch = 0;
+        tailsitterPositionReset();
+    }
+#endif
     positionNavUpdate(dtS, est);
 
     const positionNavCommand_t *navCmd = positionNavGetActiveCommand();
@@ -641,6 +743,13 @@ bool positionControl(void)
     const float bankDeg = constrainf(RADIANS_TO_DEGREES(atan2_approx(accelCmSS, GRAVITY_CMSS)), -bankLimitDeg, bankLimitDeg);
     const float rollStepDeg = WING_ROLL_SLEW_DPS * dtS;
     wingLat.rollDeg += constrainf(bankDeg - wingLat.rollDeg, -rollStepDeg, rollStepDeg);
+#if ENABLE_TAILSITTER
+    // Banking during the handover can take the wing back outside the
+    // level-flight gate. Start the normal bank slew once it has control.
+    if (tailsitterActive()) {
+        wingLat.rollDeg = 0;
+    }
+#endif
     autopilotAngle[AI_ROLL] = wingLat.rollDeg;
 
     DEBUG_SET(DEBUG_AUTOPILOT_GUIDANCE, 0, lrintf(accelCmSS));                //!< Lateral Acceleration Demand [unit:cm/s2]
@@ -652,18 +761,29 @@ bool positionControl(void)
 
 void setSticksActiveStatus(bool areSticksActive)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterActive()) {
+        areSticksActive = false;
+    }
+#endif
     wingLat.sticksActive = areSticksActive;
 }
 
 bool isBelowLandingAltitude(void)
 {
+#if ENABLE_TAILSITTER && defined(USE_ALTITUDE_HOLD)
+    return tailsitterLandingActive() && getAltitudeCmControl() - tailsitterLandingGroundCm() < 100.0f * autopilotConfig()->landingAltitudeM;
+#else
     return false;
+#endif
 }
 
+#if !ENABLE_TAILSITTER
 bool autopilotIsLanding(void)
 {
     return false;
 }
+#endif
 
 float getAutopilotThrottle(void)
 {
@@ -679,15 +799,27 @@ bool isAutopilotInControl(void)
 // banks the aircraft the yaw loop holds that, rather than holding the nose off the turn.
 float autopilotGetYawRate(void)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterActive()) {
+        return hoverYawRate();
+    }
+#endif
     const float bankRad = DEGREES_TO_RADIANS(constrainf(attitude.values.roll / 10.0f, -WING_BANK_LIMIT_DEG, WING_BANK_LIMIT_DEG));
     return -autopilotWingConfig()->turnYawFf * 0.01f * RADIANS_TO_DEGREES(GRAVITY_CMSS * sin_approx(bankRad) / airspeedCmS());
 }
 
 bool autopilotYawControlActive(void)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterActive()) {
+        return tailsitterInHover() && tailsitterPilotHold() && FLIGHT_MODE(POS_HOLD_MODE)
+            && tailsitterPositionReady(micros());
+    }
+#endif
     return FLIGHT_MODE(POS_HOLD_MODE) && wingLat.engaged && autopilotWingConfig()->turnYawFf > 0;
 }
 
+#if !ENABLE_TAILSITTER
 void autopilotSetYawRateLimit(float rateLimitDps)
 {
     UNUSED(rateLimitDps);
@@ -696,20 +828,29 @@ void autopilotSetYawRateLimit(float rateLimitDps)
 void autopilotDisableYawControl(void)
 {
 }
+#endif
 
 void updateHeadingHold(timeUs_t currentTimeUs)
 {
     UNUSED(currentTimeUs);
 }
 
+#if !ENABLE_TAILSITTER
 void autopilotSetNavHeadingOverride(bool valid, float headingDeg)
 {
     UNUSED(valid);
     UNUSED(headingDeg);
 }
 
+#endif
+
 vector2_t autopilotGetPositionErrorCm(void)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterInHover()) {
+        return hoverPositionErrorCm();
+    }
+#endif
     if (!wingLat.hasCentre) {
         return (vector2_t){{ 0.0f, 0.0f }};
     }
@@ -720,6 +861,7 @@ vector2_t autopilotGetPositionErrorCm(void)
     return errorCm;
 }
 
+#if !ENABLE_TAILSITTER
 void autopilotForceLevelPark(bool request)
 {
     UNUSED(request);
@@ -730,6 +872,7 @@ void autopilotHeadingRecovery(bool active, float pitchDeg)
     UNUSED(active);
     UNUSED(pitchDeg);
 }
+#endif
 
 bool autopilotAltitudeControlAvailable(void)
 {

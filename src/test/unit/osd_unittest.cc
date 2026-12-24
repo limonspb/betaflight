@@ -47,6 +47,8 @@ extern "C" {
     #include "flight/imu.h"
     #include "flight/mixer.h"
     #include "flight/pid.h"
+    #include "flight/tailsitter.h"
+    #include "pg/tailsitter.h"
 
     #include "io/beeper.h"
     #include "io/gps.h"
@@ -72,6 +74,20 @@ extern "C" {
 
     uint16_t rssi;
     attitudeEulerAngles_t attitude;
+#if ENABLE_TAILSITTER
+    static float hoverReferenceDeg;
+    static tailsitterState_e frame;
+    tailsitterConfig_t tailsitterConfig_System;
+    bool tailsitterConfigured(void) { return hoverReferenceDeg != 0; }
+    bool tailsitterNavFailed(void) { return false; }
+    static bool airspeedReady = true;
+    bool tailsitterAirspeedReady(void) { return airspeedReady; }
+    static bool missingHold;
+    bool tailsitterHoldUnavailable(void) { return missingHold; }
+    tailsitterState_e tailsitterState(void) { return frame; }
+    bool tailsitterActive(void) { return hoverReferenceDeg != 0; }
+    float tailsitterReferenceAngleDeg(void) { return hoverReferenceDeg; }
+#endif
     matrix33_t rMat;
 
     pidProfile_t *currentPidProfile;
@@ -1320,6 +1336,148 @@ TEST_F(OsdTest, TestConvertTemperatureUnits)
     osdConfigMutable()->units = UNIT_IMPERIAL;
     EXPECT_EQ(osdConvertTemperatureToSelectedUnit(41), 106);
 }
+
+#if ENABLE_TAILSITTER
+TEST_F(OsdTest, ShowTheBlockerBeforeTheArmSwitchLatch)
+{
+    EXPECT_EQ(1u << 29, ARMING_DISABLED_ARM_SWITCH);
+    airspeedReady = false;
+    EXPECT_STREQ("PITOT", getArmingDisableFlagName(ARMING_DISABLED_CALIBRATING));
+    airspeedReady = true;
+    EXPECT_STREQ("CALIB", getArmingDisableFlagName(ARMING_DISABLED_CALIBRATING));
+    const uint32_t flags = ARMING_DISABLED_TAIL_MODE | ARMING_DISABLED_ARM_SWITCH;
+    EXPECT_STREQ("TAIL_MODE", getArmingDisableFlagName(firstArmingDisableFlag(flags)));
+    EXPECT_EQ(ARMING_DISABLED_ALTHOLD, firstArmingDisableFlag(flags | ARMING_DISABLED_ALTHOLD));
+    EXPECT_EQ(ARMING_DISABLED_ARM_SWITCH, firstArmingDisableFlag(ARMING_DISABLED_ARM_SWITCH));
+}
+
+TEST_F(OsdTest, HoverModeAndPilotAngles)
+{
+    const auto previousRotation = rMat;
+    const auto previousFlags = flightModeFlags;
+    const auto previousAttitude = attitude;
+    flightModeFlags = ANGLE_MODE;
+    hoverReferenceDeg = 90;
+    osdElementConfigMutable()->item_pos[OSD_FLYMODE] = OSD_POS(1, 2) | OSD_PROFILE_1_FLAG;
+    osdAnalyzeActiveElements();
+    const struct { tailsitterState_e state; const char *label; } modes[] = {
+        {TS_HOVER, "ANGL-H"}, {TS_TO_HOVER, "ANGL-T"}, {TS_TO_CRUISE, "ANGL-T"},
+        {TS_CRUISE, "ANGL-C"}, {TS_ABORTED, "ABRT"}, {TS_RATE_RECOVERY, "RATE"},
+    };
+    for (const auto &mode : modes) {
+        frame = mode.state;
+        displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+        osdRefresh();
+        displayPortTestBufferSubstring(1, 2, "%s", mode.label);
+    }
+
+    frame = TS_HOVER;
+    missingHold = true;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "LOSS-H");
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "LOSS-H");
+    flightModeFlags |= FAILSAFE_MODE;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "!FS!-H");
+    flightModeFlags = ANGLE_MODE;
+    missingHold = false;
+    rMat.m[NWU_U][X] = cosf(DEGREES_TO_RADIANS(10));
+    rMat.m[NWU_U][Y] = 0;
+    rMat.m[NWU_U][Z] = sinf(DEGREES_TO_RADIANS(10));
+    EXPECT_NEAR(100, imuPilotAttitude().values.pitch, 1);
+    tailsitterConfigMutable()->pilotOrientation = TAILSITTER_LEFT_WING;
+    EXPECT_NEAR(100, imuPilotAttitude().values.roll, 1);
+    EXPECT_NEAR(0, imuPilotAttitude().values.pitch, 1);
+    tailsitterConfigMutable()->pilotOrientation = TAILSITTER_RIGHT_WING;
+    EXPECT_NEAR(-100, imuPilotAttitude().values.roll, 1);
+    EXPECT_NEAR(100, imuControlAttitude().values.pitch, 1);
+    EXPECT_EQ(previousAttitude.values.pitch, attitude.values.pitch);
+    tailsitterConfigMutable()->pilotOrientation = TAILSITTER_BELLY;
+    hoverReferenceDeg = 0;
+    flightModeFlags = previousFlags;
+    rMat = previousRotation;
+}
+
+TEST_F(OsdTest, ControlFrameHeadingAndHorizon)
+{
+    const auto oldRotation = rMat;
+    const auto oldAttitude = attitude;
+    const auto oldFlags = stateFlags;
+    const auto distance = GPS_distanceToHome;
+    const auto direction = GPS_directionToHome;
+    const auto oldConfig = *osdConfig();
+    const auto oldSensors = sensorsMask();
+
+    sensorsSet(SENSOR_GPS | SENSOR_ACC);
+    stateFlags |= GPS_FIX | GPS_FIX_HOME;
+    GPS_distanceToHome = 30;
+    GPS_directionToHome = 0;
+    osdConfigMutable()->ahMaxPitch = 20;
+    osdConfigMutable()->ahMaxRoll = 40;
+    osdElementConfigMutable()->item_pos[OSD_HOME_DIR] = OSD_POS(1, 2) | OSD_PROFILE_1_FLAG;
+    osdElementConfigMutable()->item_pos[OSD_COMPASS_BAR] = OSD_POS(2, 3) | OSD_PROFILE_1_FLAG;
+    osdElementConfigMutable()->item_pos[OSD_NUMERICAL_HEADING] = OSD_POS(3, 4) | OSD_PROFILE_1_FLAG;
+    osdElementConfigMutable()->item_pos[OSD_ARTIFICIAL_HORIZON] = OSD_POS(10, 5) | OSD_PROFILE_1_FLAG;
+    osdAnalyzeActiveElements();
+
+    // Facing east with home to the north. The physical Euler angles reverse
+    // across vertical, while the pilot sees a continuous level horizon.
+    for (int trim : {0, 7}) {
+        hoverReferenceDeg = 90 - trim;
+        for (int noseUp : {89, 90, 91, 90, 89}) {
+            const float sine = sinf(DEGREES_TO_RADIANS(noseUp));
+            const float cosine = cosf(DEGREES_TO_RADIANS(noseUp));
+            rMat = {{{0, 1, 0}, {-cosine, 0, sine}, {sine, 0, cosine}}};
+            attitude.values.pitch = -10 * (90 - abs(noseUp - 90));
+            attitude.values.roll = noseUp > 90 ? 1800 : 0;
+            attitude.values.yaw = noseUp > 90 ? 2700 : 900;
+
+            displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+            osdRefresh();
+            displayPortTestBufferSubstring(1, 2, "%c", SYM_ARROW_WEST);
+            displayPortTestBufferSubstring(6, 3, "%c", SYM_HEADING_E);
+            displayPortTestBufferSubstring(3, 4, "%c090", SYM_ARROW_EAST);
+            const int horizon = 41 + (noseUp + trim - 90) * 25 / 20;
+            displayPortTestBufferSubstring(6, 5 + horizon / 9, "%c", SYM_AH_BAR9_0 + horizon % 9);
+            displayPortTestBufferSubstring(14, 5 + horizon / 9, "%c", SYM_AH_BAR9_0 + horizon % 9);
+        }
+    }
+
+    hoverReferenceDeg = 90;
+    rMat = {{{0, 0, -1}, {0, 1, 0}, {1, 0, 0}}};
+    for (auto side : {TAILSITTER_LEFT_WING, TAILSITTER_RIGHT_WING}) {
+        const bool left = side == TAILSITTER_LEFT_WING;
+        tailsitterConfigMutable()->pilotOrientation = side;
+        displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+        osdRefresh();
+        displayPortTestBufferSubstring(1, 2, "%c", left ? SYM_ARROW_EAST : SYM_ARROW_WEST);
+        displayPortTestBufferSubstring(6, 3, "%c", left ? SYM_HEADING_W : SYM_HEADING_E);
+        EXPECT_EQ(left ? 2700 : 900, imuPilotAttitude().values.yaw);
+        EXPECT_EQ(0, imuControlAttitude().values.yaw);
+    }
+    // A 45 degree reference, facing east and banked 30 degrees.
+    const float c = sqrtf(.5f);
+    const float b = cosf(DEGREES_TO_RADIANS(30));
+    hoverReferenceDeg = 45;
+    rMat = {{{-.5f*c, b, -.5f*c}, {-c, 0, c}, {b*c, .5f, b*c}}};
+    EXPECT_NEAR(1309, imuPilotAttitude().values.yaw, 1);
+    EXPECT_NEAR(900, imuControlAttitude().values.yaw, 1);
+    tailsitterConfigMutable()->pilotOrientation = TAILSITTER_BELLY;
+    hoverReferenceDeg = 0;
+    rMat = oldRotation;
+    attitude = oldAttitude;
+    stateFlags = oldFlags;
+    GPS_distanceToHome = distance;
+    GPS_directionToHome = direction;
+    *osdConfigMutable() = oldConfig;
+    sensorsClear(~oldSensors);
+}
+#endif
 
 TEST_F(OsdTest, TestGpsElements)
 {

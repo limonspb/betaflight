@@ -20,6 +20,11 @@
 #ifdef USE_WING
 
 #ifdef USE_POSITION_HOLD
+#if ENABLE_TAILSITTER
+#include "drivers/time.h"
+#include "flight/tailsitter.h"
+#include "flight/tailsitter_nav.h"
+#endif
 
 #include "common/maths.h"
 
@@ -84,6 +89,11 @@ void updatePosHold(timeUs_t currentTimeUs)
 
 bool posHoldFailure(void)
 {
+#if ENABLE_TAILSITTER
+    if (FLIGHT_MODE(POS_HOLD_MODE) && tailsitterInHover() && tailsitterPilotHold()) {
+        return !tailsitterPositionReady(micros());
+    }
+#endif
     return FLIGHT_MODE(POS_HOLD_MODE) && !positionEstimatorIsValidXY();
 }
 

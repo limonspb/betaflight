@@ -38,6 +38,9 @@
 #include "flight/imu.h"
 #include "flight/position_estimator.h"
 #include "flight/position_filter.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter.h"
+#endif
 #include "flight/position.h"
 
 #include "sensors/acceleration.h"
@@ -1169,6 +1172,13 @@ static void feedOpticalFlowMeasurements(timeUs_t nowUs)
         return;
     }
 
+#if ENABLE_TAILSITTER
+    // The body-Z optical flow transform cannot observe the ground on the tail.
+    if (tailsitterActive()) {
+        opticalFlowDataAvailable = false;
+        return;
+    }
+#endif
     if (!sensors(SENSOR_OPTICALFLOW) || !isOpticalflowHealthy()) {
         opticalFlowDataAvailable = false;
         return;
@@ -1458,6 +1468,12 @@ float positionEstimatorGetTrustXY(void)
 
 bool positionEstimatorIsHeadingRequired(void)
 {
+#if ENABLE_TAILSITTER
+    // A fitted but sideways-looking flow sensor must not waive GPS heading.
+    if (tailsitterActive()) {
+        return true;
+    }
+#endif
     // If configured for optical flow only, heading is not required
 #if defined(USE_GPS) && defined(USE_POSITION_HOLD) && !defined(USE_WING)
     if (posHoldConfig()->positionSource == POSHOLD_SOURCE_OPTICALFLOW_ONLY) {

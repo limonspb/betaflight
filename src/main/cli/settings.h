@@ -34,7 +34,7 @@ typedef enum {
     TABLE_GPS_UBLOX_MODELS,
     TABLE_GPS_UBLOX_UTC_STANDARD,
 #endif
-#ifndef USE_WING
+#if !defined(USE_WING) || ENABLE_TAILSITTER
     TABLE_AP_YAW_MODE,
 #endif
 #if !defined(USE_WING) || ENABLE_FLIGHT_PLAN

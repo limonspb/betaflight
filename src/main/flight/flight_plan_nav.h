@@ -28,9 +28,20 @@
 
 #include "pg/flight_plan.h"
 
+#if ENABLE_TAILSITTER && defined(USE_WING)
+#include "flight/autopilot_wing.h"
+#endif
+
 static inline bool flightPlanActionSupported(uint8_t type)
 {
-    return type < WAYPOINT_TYPE_COUNT && !waypointIsVtol(type);
+    if (waypointIsVtol(type)) {
+#if ENABLE_TAILSITTER && defined(USE_WING)
+        return autopilotVtolAvailable();
+#else
+        return false;
+#endif
+    }
+    return type < WAYPOINT_TYPE_COUNT;
 }
 
 typedef enum {
@@ -50,9 +61,17 @@ typedef enum {
     FP_ABORT_HEADING,       // no heading to fly on: rescue heading recovery timed out, or an RTL item found none
     FP_ABORT_MAG_FAULT,     // course-over-ground disagreed with heading at speed: parked wings-level
     FP_ABORT_UNSUPPORTED,   // saved action unavailable in this build or configuration
+#if ENABLE_TAILSITTER
+    FP_ABORT_FRAME,
+#endif
 } flightPlanAbortReason_e;
 
 void flightPlanNavInit(void);
+#if ENABLE_TAILSITTER && ENABLE_FLIGHT_PLAN
+void flightPlanNavUpdateVtol(void);
+bool flightPlanNavUsesVtol(void);
+bool flightPlanNavStartsVertical(void);
+#endif
 
 // Called when AUTOPILOT mode transitions to active. Flies a staged rescue, else a
 // staged guided plan, else the stored mission from where it was left. If the
@@ -80,6 +99,9 @@ static inline float flightPlanNavGetLandingRateCmS(void) { return 0.0f; }
 #endif
 uint8_t flightPlanNavGetCurrentIndex(void);
 flightPlanAbortReason_e flightPlanNavGetAbortReason(void);
+#if ENABLE_TAILSITTER
+bool flightPlanNavVerticalUnavailable(void);
+#endif
 
 // Live navigation geometry to the active waypoint, for OSD/CLI readouts. All
 // three return a sentinel when the executor is not tracking a target:
@@ -101,6 +123,9 @@ bool flightPlanNavSetCurrentIndex(uint8_t index);
 // override and radiusM (0 = configured radius) when set. Converts MAVLink turn
 // counts to and from hold durations.
 uint16_t flightPlanNavOrbitPeriodDs(uint16_t speedCmS);
+#if ENABLE_TAILSITTER
+uint16_t flightPlanNavHoverOrbitPeriodDs(uint16_t speedCmS);
+#endif
 uint16_t flightPlanNavGuidedOrbitPeriodDs(uint16_t speedCmS, float radiusM);
 
 // Replace the active mission with a small synthesised runtime plan (at most 4
@@ -120,6 +145,7 @@ bool flightPlanNavSetGuidedPlan(const waypoint_t *waypoints, uint8_t count, floa
 // the rescue switch holds the altitude-only descent.
 bool flightPlanNavMayReplacePlan(void);
 void flightPlanNavCancelGuided(void);
+// False leaves the guided plan intact when the stored mission cannot take over.
 bool flightPlanNavLeaveGuided(void);
 bool flightPlanNavIsGuided(void);
 bool flightPlanNavIsGuidedLanding(void);

@@ -1231,8 +1231,10 @@ static void osdElementFlymode(osdElementParms_t *element)
         if (!FLIGHT_MODE(FAILSAFE_MODE)) {
             if (state == TS_RATE_RECOVERY) {
                 strcpy(element->buff, "RATE");
-            } else if (state == TS_ABORTED) {
+            } else if (state == TS_ABORTED || tailsitterNavFailed()) {
                 strcpy(element->buff, "ABRT");
+            } else if (tailsitterHoldUnavailable()) {
+                strcpy(element->buff, "LOSS");
             }
         }
         if (state != TS_RATE_RECOVERY && state != TS_ABORTED) {

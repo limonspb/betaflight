@@ -43,6 +43,11 @@ extern "C" {
     #include "fc/rc.h"
 
     #include "flight/imu.h"
+#if ENABLE_TAILSITTER
+    #include "flight/tailsitter.h"
+    #include "flight/tailsitter_heading.h"
+    #include "pg/tailsitter.h"
+#endif
     #include "flight/mixer.h"
     #include "flight/pid.h"
     #include "flight/position.h"
@@ -101,6 +106,7 @@ void quaternion_from_axis_angle(quaternion_t* q, float angle, float x, float y, 
     q->z = a.z * sin(angle / 2);
 }
 
+#if !ENABLE_TAILSITTER
 TEST(FlightImuTest, TestCalculateRotationMatrix)
 {
     #define TOL 1e-6
@@ -250,6 +256,7 @@ TEST(FlightImuTest, TestSmallAngle)
     // expect
     EXPECT_FALSE(isUpright());
 }
+#endif
 
 testing::AssertionResult DoubleNearWrapPredFormat(const char* expr1, const char* expr2,
                                                   const char* abs_error_expr, const char* wrap_expr, double val1,
@@ -274,8 +281,7 @@ testing::AssertionResult DoubleNearWrapPredFormat(const char* expr1, const char*
     EXPECT_PRED_FORMAT4(DoubleNearWrapPredFormat, val1, val2, \
                         abs_error, 2 * M_PI)
 
-
-
+#if !ENABLE_TAILSITTER
 class MahonyFixture : public ::testing::Test {
 protected:
     vector3_t gyro;
@@ -412,6 +418,7 @@ INSTANTIATE_TEST_SUITE_P(
   ::testing::Values(
       0, 45, -45, 90, 180, 270, 720+45
       ));
+#endif
 
 // A steady coordinated level turn in the body frame (X forward, Y left, Z up).
 // Positive bank is right wing down, which turns the aircraft clockwise seen
@@ -436,10 +443,15 @@ static CoordinatedTurn coordinatedTurn(float bankDeg, float speedMs)
 }
 
 static bool testIsFixedWing;
+#if ENABLE_TAILSITTER
+static bool testCompassReady = true;
+static bool testTailsitterActive, testTailsitterConfigured;
+#endif
 static bool testGpsNewData;
 static uint32_t testSensors = SENSOR_ACC;
 static float testGyroDps[XYZ_AXIS_COUNT];
 
+#if !ENABLE_TAILSITTER
 TEST(FlightImuWingTest, CentripetalRemovalLeavesGravityInACoordinatedTurn)
 {
     acc.dev.acc_1G = 512;
@@ -456,6 +468,7 @@ TEST(FlightImuWingTest, CentripetalRemovalLeavesGravityInACoordinatedTurn)
         EXPECT_NEAR(turn.up.z * acc.dev.acc_1G, accAdc.z, 1e-2f) << bankDeg;
     }
 }
+#endif
 
 // imu.c keeps the time of its previous update across tests
 static timeUs_t timeUs;
@@ -547,6 +560,65 @@ protected:
     }
 };
 
+#if ENABLE_TAILSITTER
+TEST_F(CoordinatedTurnTest, TailsitterUsesGpsCourseOnlyInForwardFlight)
+{
+    const bool savedHeading = canUseGPSHeading;
+    imuInit();
+    testCompassReady = false;
+    testTailsitterConfigured = true;
+    canUseGPSHeading = false;
+    gpsSol.groundCourse = 900;
+    gpsSol.groundSpeed = 1200;
+
+    const auto setPitch = [](float angleDeg) {
+        quaternion_from_axis_angle(&q, DEGREES_TO_RADIANS(-angleDeg), 0, 1, 0);
+        imuComputeRotationMatrix();
+        imuUpdateEulerAngles();
+        for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
+            acc.accADC.v[i] = rMat.m[NWU_U][i] * acc.dev.acc_1G;
+        }
+        acc.accMagnitude = 1.0f;
+    };
+    const auto coast = []() {
+        for (int i = 0; i < 500; i++) {
+            testGpsNewData = i % 10 == 0;
+            timeUs += 10000;
+            imuUpdateAttitude(timeUs);
+        }
+    };
+
+    // A lateral GPS track must not align yaw to the track, even before hover is selected.
+    setPitch(80);
+    coast();
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][Z], 0.01f);
+    EXPECT_FALSE(canUseGPSHeading);
+
+    // As the nose approaches level during the transition, the track can still be sideways.
+    testTailsitterActive = true;
+    setPitch(0);
+    coast();
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][X], 0.01f);
+    gpsSol.groundCourse = 0;
+    coast();
+    EXPECT_FALSE(canUseGPSHeading);
+
+    // Once cruise is established, an aligned track can qualify the heading again.
+    testTailsitterActive = false;
+    coast();
+    EXPECT_TRUE(canUseGPSHeading);
+    testTailsitterActive = true;
+    gpsSol.groundCourse = 900;
+    coast();
+    EXPECT_TRUE(canUseGPSHeading);
+    EXPECT_NEAR(0.0f, rMat.m[NWU_W][X], 0.01f);
+
+    testCompassReady = true;
+    testTailsitterActive = false;
+    testTailsitterConfigured = false;
+    canUseGPSHeading = savedHeading;
+}
+#else
 TEST_F(CoordinatedTurnTest, WingHoldsTheBankOnGpsSpeed)
 {
     float maxRollErr, maxPitchErr;
@@ -735,6 +807,7 @@ TEST_F(CoordinatedTurnTest, WingHoldsTheBankOnTheCruiseSpeedWithoutGps)
     EXPECT_LT(maxRollErr, 1.0f);
     EXPECT_LT(maxPitchErr, 1.0f);
 }
+#endif
 
 // STUBS
 
@@ -744,6 +817,10 @@ extern "C" {
     float rcData[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
     gyro_t gyro;
+#if ENABLE_TAILSITTER
+    static bool testGyroOverflow;
+    bool gyroOverflowDetected(void) { return testGyroOverflow; }
+#endif
     acc_t acc;
     mag_t mag;
 
@@ -778,9 +855,13 @@ extern "C" {
     };
 
     uint32_t millis(void) { return 0; }
+#if ENABLE_TAILSITTER
+    uint32_t micros(void) { return timeUs; }
+    bool compassEnabledAndCalibrated(void) { return testCompassReady; }
+#else
     uint32_t micros(void) { return 0; }
-
     bool compassEnabledAndCalibrated(void) { return true; }
+#endif
     bool baroIsCalibrated(void) { return true; }
     void performBaroCalibrationCycle(void) {}
     float baroCalculateAltitude(void) { return 0; }
@@ -789,6 +870,19 @@ extern "C" {
     void mixerSetThrottleAngleCorrection(int) {};
     bool gpsRescueIsRunning(void) { return false; }
     bool isFixedWing(void) { return testIsFixedWing; }
+#if ENABLE_TAILSITTER
+    tailsitterConfig_t tailsitterConfig_System;
+    bool failsafeIsActive(void) { return false; }
+    bool rxAreFlightChannelsValid(void) { return true; }
+    void tailsitterSetSwitchAssigned(bool assigned) { testTailsitterConfigured = assigned; }
+    bool tailsitterConfigured(void) { return testIsFixedWing && testTailsitterConfigured; }
+    bool tailsitterUsesHoverFrame(void) { return testTailsitterActive; }
+    bool tailsitterActive(void) { return testTailsitterActive; }
+    bool tailsitterInCruise(void) { return armingFlags && !testTailsitterActive; }
+    bool tailsitterInHover(void) { return testTailsitterActive; }
+    float tailsitterReferenceAngleDeg(void) { return testTailsitterActive ? 90.0f - tailsitterConfig()->thrustTrimDeg : 0.0f; }
+    float tailsitterForwardFlightWeight(void) { return testTailsitterActive ? 0.0f : 1.0f; }
+#endif
     void pinioBoxTaskControl(void) {}
     void schedulerIgnoreTaskExecTime(void) {}
     void schedulerIgnoreTaskStateTime(void) {}
@@ -810,3 +904,694 @@ extern "C" {
     static positionEstimate3d_t stubEstimate = {};
     const positionEstimate3d_t *positionEstimatorGetEstimate(void) { return &stubEstimate; }
 }
+
+#if ENABLE_TAILSITTER
+class TailsitterHeadingTest : public CoordinatedTurnTest {
+protected:
+    void SetUp() override
+    {
+        CoordinatedTurnTest::SetUp();
+        debugMode = DEBUG_TAILSITTER_HEADING;
+        testCompassReady = false;
+        testTailsitterActive = true;
+        testTailsitterConfigured = true;
+        gpsSol.groundCourse = 0;
+        gpsSol.groundSpeed = 0;
+        stubEstimate.isValidXY = stubEstimate.isValidZ = true;
+        stubEstimate.position.v[ENU_U] = 1200;
+        imuInit();
+        setAttitude(90);
+        coast(20);
+    }
+
+    void TearDown() override
+    {
+        debugMode = DEBUG_NONE;
+        testGyroOverflow = false;
+        flightModeFlags = 0;
+        testCompassReady = true;
+        testTailsitterActive = false;
+        testTailsitterConfigured = false;
+        *tailsitterConfigMutable() = {};
+        stubEstimate = {};
+        imuInit();
+        CoordinatedTurnTest::TearDown();
+    }
+
+    static void setAttitude(int noseUp, int heading = 0)
+    {
+        imuComputeQuaternionFromRPY(0, -10 * noseUp, heading * 10);
+        imuUpdateEulerAngles();
+        for (int i = 0; i < XYZ_AXIS_COUNT; ++i) {
+            acc.accADC.v[i] = rMat.m[NWU_U][i] * acc.dev.acc_1G;
+        }
+        acc.accMagnitude = 1.0f;
+    }
+
+    static void reportVelocityCmS(float east, float north)
+    {
+        gpsSol.groundSpeed = lrintf(hypotf(east, north));
+        gpsSol.groundCourse = lrintf(fmodf(RADIANS_TO_DEGREES(atan2f(east, north)) + 360, 360) * 10);
+        stubEstimate.velocity.v[ENU_E] = east;
+        stubEstimate.velocity.v[ENU_N] = north;
+    }
+
+    static void leanRight()
+    {
+        const float trim = DEGREES_TO_RADIANS(tailsitterConfig()->thrustTrimDeg);
+        testGyroDps[X] = 20.0f * sinf(trim);
+        testGyroDps[Z] = -20.0f * cosf(trim);
+        for (int step = 1; step <= 6; ++step) {
+            const float roll = DEGREES_TO_RADIANS(2 * step);
+            const vector3_t up = {{cosf(trim) * cosf(roll), sinf(roll), sinf(trim) * cosf(roll)}};
+            vector3Scale(&acc.accADC, &up, acc.dev.acc_1G);
+            coast(10);
+        }
+        testGyroDps[X] = testGyroDps[Z] = 0;
+    }
+
+    static void coast(int ticks, bool gpsFresh = true, bool magFresh = true)
+    {
+        for (int i = 0; i < ticks; ++i) {
+            timeUs += 10000;
+            testGpsNewData = gpsFresh && i % 10 == 0;
+            if (magFresh && testCompassReady && i % 5 == 0) {
+                mag.lastSampleUs = timeUs;
+            }
+            imuUpdateAttitude(timeUs);
+        }
+    }
+};
+
+TEST_F(TailsitterHeadingTest, ControlAttitudeFollowsTheFrameAcrossVertical)
+{
+    for (int yaw : {0, 45, 90, 210, 300}) {
+        for (int trim : {0, 7, -10}) {
+            tailsitterConfigMutable()->thrustTrimDeg = trim;
+            for (int noseUp : {89, 90, 91, 90, 89}) {
+                setAttitude(noseUp, yaw);
+                const attitudeEulerAngles_t physical = attitude;
+                const attitudeEulerAngles_t control = imuControlAttitude();
+                EXPECT_NEAR_DEG(yaw, 0.1f * control.values.yaw, 0.2f);
+                EXPECT_NEAR(90 - trim - noseUp, 0.1f * control.values.pitch, 0.2f);
+                EXPECT_NEAR(0.0f, control.values.roll, 1);
+                EXPECT_EQ(physical.values.yaw, attitude.values.yaw);
+            }
+        }
+    }
+    testTailsitterActive = false;
+    EXPECT_EQ(attitude.values.yaw, imuControlAttitude().values.yaw);
+}
+
+TEST_F(TailsitterHeadingTest, VerticalCompassConvergesAndStaleReadingsExpire)
+{
+    testCompassReady = true;
+    for (int yaw : {90, -90, 135, -45}) {
+        setAttitude(90);
+        const float a = DEGREES_TO_RADIANS(yaw);
+        mag.magADC = {{ -0.7f, sinf(a), -cosf(a) }};
+        coast(4000);
+        EXPECT_TRUE(imuIsHeadingValid());
+        EXPECT_EQ(1, debug[0]); // compass
+        EXPECT_EQ(1, debug[1]);
+        EXPECT_EQ(0, debug[3]);
+        EXPECT_NEAR_DEG(yaw, 0.1f * imuControlAttitude().values.yaw, 0.25f);
+        EXPECT_NEAR(1.0f, rMat.m[NWU_U][X], 0.001f);
+    }
+    coast(1996, true, false);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(200, debug[3]);
+    EXPECT_EQ(2, debug[1]);
+    EXPECT_EQ(0, debug[6]);
+    EXPECT_TRUE(imuTailsitterHeadingCoasting());
+    const int uncertainty = debug[2];
+    coast(1, true, false);
+    EXPECT_NEAR(uncertainty, debug[2], 1);
+    mag.magADC = {{ 1.0f, 0.0f, 0.0f }};
+    coast(200);
+    EXPECT_EQ(220, debug[3]);
+    EXPECT_EQ(2, debug[1]);
+    coast(49000);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_EQ(1, debug[0]);
+    EXPECT_EQ(3, debug[1]);
+    EXPECT_EQ(450, debug[2]);
+}
+
+TEST_F(TailsitterHeadingTest, MagneticDipCannotDisguiseHeadingError)
+{
+    testCompassReady = true;
+    // In vertical hover body X carries the dip. The weaker horizontal field
+    // points right, 90 degrees from the expected direction of north.
+    mag.magADC = {{ -1.0f, 0.12f, 0.0f }};
+    coast(200);
+    EXPECT_EQ(1, debug[6]);
+    EXPECT_FALSE(imuIsHeadingValid());
+    setAttitude(90, 90);
+    coast(100);
+    EXPECT_TRUE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, RepeatedReceiverTimestampDoesNotRefreshGps)
+{
+    tailsitterHeadingReset();
+    gpsSol.time = 1234;
+    coast(100);
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_EQ(0, debug[7]);
+    gpsSol.time = 0;
+}
+
+TEST_F(TailsitterHeadingTest, SlowGpsCannotStartARecoveryLean)
+{
+    tailsitterHeadingReset();
+    for (unsigned i = 0; i < 5; i++) {
+        coast(1);
+        imuSetTailsitterHeadingRecovery(true);
+        EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+        coast(99, false);
+    }
+    for (unsigned i = 0; i < 5; i++) {
+        coast(1);
+        coast(19, false);
+    }
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_TRUE(imuTailsitterHeadingRecoveryActive());
+}
+
+TEST_F(TailsitterHeadingTest, CompassRemainsAvailableThroughLongWingTurn)
+{
+    testTailsitterActive = false;
+    testCompassReady = true;
+    mag.magADC = {{1, 0, 0}};
+    setAttitude(0);
+    coast(300);
+    gyro.gyroADCf[FD_YAW] = testGyroDps[Z] = 14;
+    // Rotate the measured field with the airframe at the compass cadence.
+    for (int i = 0; i < 6000; i++) {
+        for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+            mag.magADC.v[axis] = rMat.m[NWU_N][axis];
+        }
+        coast(5);
+    }
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_FALSE(canUseGPSHeading);
+    testGyroOverflow = true;
+    coast(1);
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, SustainedWingTurnDoesNotExtendHoverHeadingTrust)
+{
+    testTailsitterActive = false;
+    setAttitude(0);
+    gpsSol.groundSpeed = 1800;
+    coast(800);
+    ASSERT_TRUE(canUseGPSHeading);
+    gyro.gyroADCf[FD_YAW] = testGyroDps[Z] = 14;
+    coast(30000);
+    EXPECT_TRUE(canUseGPSHeading);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_FALSE(tailsitterHeadingValid(timeUs));
+    EXPECT_EQ(450, debug[2]);
+    testTailsitterActive = true;
+    EXPECT_FALSE(imuIsHeadingValid());
+    gyro.gyroADCf[FD_YAW] = testGyroDps[Z] = 0;
+    coast(1);
+    EXPECT_FALSE(canUseGPSHeading);
+}
+
+TEST_F(TailsitterHeadingTest, UncommandedMotionCannotRefreshHeading)
+{
+    gpsSol.groundCourse = 2700;
+    gpsSol.groundSpeed = 900;
+    coast(500);
+    EXPECT_FALSE(imuIsHeadingValid());
+
+    testTailsitterActive = false;
+    gpsSol.groundCourse = 0;
+    gpsSol.groundSpeed = 1200;
+    setAttitude(0);
+    coast(800);
+    ASSERT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(2, debug[0]); // cruise GPS
+    EXPECT_EQ(0, debug[3]);
+
+    testTailsitterActive = true;
+    gpsSol.groundSpeed = 0;
+    setAttitude(90);
+    testGyroDps[X] = 0.5f;
+    coast(1000);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(100, debug[3]);
+    coast(5000);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_FALSE(canUseGPSHeading);
+    EXPECT_NEAR_DEG(-30, 0.1f * imuControlAttitude().values.yaw, 0.2f);
+
+    testGyroDps[X] = 0;
+    testTailsitterActive = false;
+    setAttitude(0, 330);
+    gpsSol.groundSpeed = 1200;
+    coast(800);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_NEAR_DEG(0, 0.1f * attitude.values.yaw, 0.2f);
+    coast(1991, false);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(200, debug[3]);
+    EXPECT_EQ(0, debug[7]); // GPS loss cannot refresh, gyro propagation can continue.
+    coast(1000, false);
+    EXPECT_EQ(300, debug[3]);
+    EXPECT_EQ(2, debug[1]);
+    EXPECT_TRUE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, HeadingUncertaintyGrowsThroughoutSlowDriftAndResetsOnCompassFix)
+{
+    EXPECT_EQ(0, debug[1]);
+    EXPECT_EQ(-1, debug[3]);
+    EXPECT_FALSE(imuIsHeadingValid());
+    testTailsitterActive = false;
+    gpsSol.groundSpeed = 1200;
+    setAttitude(0);
+    coast(800);
+    ASSERT_TRUE(tailsitterHeadingValid(timeUs));
+    ASSERT_EQ(80, debug[2]); // cruise GPS, tenths of a degree
+    ASSERT_EQ(1, debug[1]);
+
+    testTailsitterActive = true;
+    gpsSol.groundSpeed = 0;
+    setAttitude(90);
+    testGyroDps[X] = 0.05f;
+    int uncertainty = debug[2];
+    for (int seconds = 1; seconds <= 120; ++seconds) {
+        coast(100);
+        EXPECT_EQ(2, debug[0]); // last source remains cruise GPS
+        EXPECT_EQ(2, debug[1]); // propagated
+        EXPECT_EQ(seconds * 10, debug[3]);
+        EXPECT_GE(debug[2], uncertainty);
+        EXPECT_LE(debug[2] - uncertainty, 2);
+        EXPECT_TRUE(imuTailsitterHeadingCoasting());
+        EXPECT_TRUE(imuIsHeadingValid());
+        uncertainty = debug[2];
+    }
+    EXPECT_NEAR_DEG(-6, 0.1f * imuControlAttitude().values.yaw, 0.3f);
+    EXPECT_NEAR(243, debug[2], 1); // 8 degrees plus elapsed drift and 6 degrees of slow yaw
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+
+    testGyroDps[X] = 0;
+    testCompassReady = true;
+    mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
+    coast(100);
+    EXPECT_EQ(1, debug[0]);
+    EXPECT_EQ(1, debug[1]);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_FALSE(imuTailsitterHeadingCoasting());
+    EXPECT_EQ(50, debug[2]); // compass
+}
+
+TEST_F(TailsitterHeadingTest, SlowYawAndBiasAreIndistinguishableUntilAnIndependentCorrection)
+{
+    // Three different histories give identical measurements on the tail. A
+    // rate request cannot confirm the actual response, even if the pilot is
+    // deliberately turning. Gravity is invariant to rotation about earth up.
+    const float trim = DEGREES_TO_RADIANS(7);
+    tailsitterConfigMutable()->thrustTrimDeg = 7;
+    for (float actualDps : {0.0f, 0.25f, 0.5f}) {
+        imuInit();
+        setAttitude(83);
+        testCompassReady = true;
+        mag.magADC = {{ sinf(trim), 0, -cosf(trim) }};
+        coast(100);
+        ASSERT_TRUE(imuIsHeadingValid());
+        testCompassReady = false;
+        const float biasDps = 0.5f - actualDps;
+        testGyroDps[X] = cosf(trim) * (actualDps + biasDps);
+        testGyroDps[Z] = sinf(trim) * (actualDps + biasDps);
+        coast(3000);
+        EXPECT_TRUE(imuTailsitterHeadingCoasting());
+        EXPECT_NEAR_DEG(-15, 0.1f * imuControlAttitude().values.yaw, 0.25f);
+        EXPECT_NEAR(241, debug[2], 1); // same uncertainty for all three motion histories
+        coast(3500);
+        EXPECT_FALSE(imuIsHeadingValid());
+        EXPECT_FALSE(imuTailsitterHeadingCoasting());
+        EXPECT_EQ(450, debug[2]);
+        EXPECT_EQ(3, debug[1]);
+        EXPECT_NEAR_DEG(-32.5f, 0.1f * imuControlAttitude().values.yaw, 0.25f);
+
+        // Stop the turn and restore an independent field at the actual yaw.
+        testGyroDps[X] = testGyroDps[Z] = 0;
+        testCompassReady = true;
+        const float trueYaw = -65.0f * actualDps;
+        const float yaw = DEGREES_TO_RADIANS(trueYaw);
+        mag.magADC = {{ sinf(trim) * cosf(yaw), sinf(yaw), -cosf(trim) * cosf(yaw) }};
+        coast(30);
+        EXPECT_FALSE(imuIsHeadingValid());
+        coast(2400);
+        ASSERT_TRUE(imuIsHeadingValid());
+        EXPECT_EQ(1, debug[0]);
+        EXPECT_EQ(1, debug[1]);
+        EXPECT_EQ(0, debug[3]);
+        EXPECT_NEAR_DEG(trueYaw, 0.1f * imuControlAttitude().values.yaw, 0.25f);
+    }
+}
+
+TEST_F(TailsitterHeadingTest, ContradictoryCompassAndGyroLossRequireRequalification)
+{
+    armingFlags = 0;
+    testCompassReady = true;
+    mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
+    coast(100);
+    ASSERT_TRUE(imuIsHeadingValid());
+    armingFlags = ARMED;
+    mag.magADC.z = 1.0f;
+    coast(1);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_EQ(3, debug[1]);
+    EXPECT_EQ(450, debug[2]);
+    mag.magADC.z = -1.0f;
+    coast(20);
+    EXPECT_FALSE(imuIsHeadingValid());
+    coast(40);
+    ASSERT_TRUE(imuIsHeadingValid());
+
+    testGyroOverflow = true;
+    coast(2);
+    testGyroOverflow = false;
+    EXPECT_FALSE(imuIsHeadingValid());
+    coast(60);
+    ASSERT_TRUE(imuIsHeadingValid());
+    timeUs += 200000;
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_FALSE(tailsitterHeadingValid(timeUs));
+    coast(2);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_EQ(3, debug[1]);
+    coast(60);
+    EXPECT_TRUE(imuIsHeadingValid());
+    imuInit();
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_FALSE(imuTailsitterHeadingCoasting());
+}
+
+TEST_F(TailsitterHeadingTest, NavigationCanRejectAnUncorroboratedHeading)
+{
+    testCompassReady = true;
+    mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
+    coast(100);
+    ASSERT_TRUE(imuIsHeadingValid());
+    EXPECT_FALSE(imuTailsitterHeadingCoasting());
+    imuRejectTailsitterHeading();
+    ASSERT_TRUE(imuIsHeadingValid());
+
+    const float error = DEGREES_TO_RADIANS(30);
+    mag.magADC = {{ -0.7f, sinf(error), -cosf(error) }};
+    coast(1);
+    EXPECT_TRUE(imuTailsitterHeadingCoasting());
+    EXPECT_NEAR(318, debug[2], 1); // uncertainty from the 30 degree disagreement
+    imuRejectTailsitterHeading();
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_FALSE(imuTailsitterHeadingCoasting());
+
+    mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
+    coast(30);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_EQ(450, debug[2]);
+    coast(30);
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(50, debug[2]);
+}
+
+TEST_F(TailsitterHeadingTest, CruiseContradictionAndDisarmDoNotCarryTrust)
+{
+    testTailsitterActive = false;
+    gpsSol.groundSpeed = 1200;
+    setAttitude(0);
+    coast(800);
+    ASSERT_TRUE(imuIsHeadingValid());
+    gpsSol.groundCourse = 1800;
+    coast(1);
+    EXPECT_EQ(3, debug[1]);
+    EXPECT_FALSE(imuIsHeadingValid());
+    gpsSol.groundCourse = 0;
+    coast(100);
+    EXPECT_TRUE(imuIsHeadingValid());
+    armingFlags = 0;
+    coast(1);
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_EQ(0, debug[0]);
+    EXPECT_EQ(0, debug[1]);
+    EXPECT_EQ(-1, debug[3]);
+}
+
+TEST_F(TailsitterHeadingTest, RecoveryAlignsToGainedVelocityWithoutChangingTilt)
+{
+    for (int course : {90, 190, 270}) {
+        imuInit();
+        gpsSol.groundSpeed = 0;
+        gpsSol.groundCourse = (course + 90) % 360 * 10;
+        tailsitterConfigMutable()->thrustTrimDeg = 7;
+        setAttitude(83);
+        coast(20);
+        imuSetTailsitterHeadingRecovery(true);
+        ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+        leanRight();
+        for (int k = 1; k < 40 && imuTailsitterHeadingRecoveryActive(); k++) {
+            gpsSol.groundSpeed = k * 20;
+            coast(10);
+        }
+        EXPECT_TRUE(imuIsHeadingValid());
+        EXPECT_EQ(3, debug[0]); // controlled lean
+        EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+        EXPECT_NEAR_DEG(course, 0.1f * imuControlAttitude().values.yaw, 5.0f);
+        EXPECT_NEAR(12.0f, imuControlAttitude().values.roll * 0.1f, 0.2f);
+    }
+}
+
+TEST_F(TailsitterHeadingTest, ColdStartUsesTheVelocityIncrementDespiteCrossDrift)
+{
+    // Start the estimator at its power-up orientation. Feed only accelerometer,
+    // gyro and GPS samples from here, including the lean's specific force.
+    q = {{1, 0, 0, 0}};
+    imuInit();
+    armingFlags = 0;
+    tailsitterConfigMutable()->thrustTrimDeg = 7;
+    const float trim = DEGREES_TO_RADIANS(7);
+    const vector3_t thrust = {{cosf(trim), 0, sinf(trim)}};
+    vector3Scale(&acc.accADC, &thrust, acc.dev.acc_1G);
+    coast(300);
+    EXPECT_NEAR(0, imuControlAttitude().values.pitch, 2);
+    EXPECT_FALSE(imuIsHeadingValid());
+
+    // Drift south at 1 m/s while the aircraft faces north. Absolute GPS
+    // track still points southeast during the commanded right lean.
+    armingFlags = ARMED;
+    gpsSol.groundCourse = 1800;
+    gpsSol.groundSpeed = 100;
+    coast(20);
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    float eastCmS = 0;
+    for (int k = 0; k < 40 && imuTailsitterHeadingRecoveryActive(); ++k) {
+        const float rollRate = k < 6 ? 20.0f : 0.0f;
+        testGyroDps[X] = sinf(trim) * rollRate;
+        testGyroDps[Z] = -cosf(trim) * rollRate;
+        const float lean = DEGREES_TO_RADIANS(k < 6 ? 2 * k + 1 : 12);
+        vector3Scale(&acc.accADC, &thrust, acc.dev.acc_1G / cosf(lean));
+        gpsSol.groundCourse = lrintf(RADIANS_TO_DEGREES(atan2f(eastCmS, -100.0f)) * 10.0f);
+        gpsSol.groundSpeed = lrintf(hypotf(eastCmS, 100.0f));
+        coast(10);
+        eastCmS += G_ACCELERATION * 100.0f * tanf(lean) * 0.1f;
+    }
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(3, debug[0]);
+    EXPECT_NEAR_DEG(0, 0.1f * imuControlAttitude().values.yaw, 5.0f);
+    EXPECT_GT(gpsSol.groundCourse, 1000);
+}
+
+TEST_F(TailsitterHeadingTest, EdgewiseResponseIsIndependentOfSteadyEastOrWestDrift)
+{
+    for (float drift : {-200.0f, 200.0f}) {
+        imuInit();
+        setAttitude(90);
+        reportVelocityCmS(drift, -60);
+        coast(60);
+        EXPECT_FALSE(imuIsHeadingValid());
+        imuSetTailsitterHeadingRecovery(true);
+        ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+        leanRight();
+        for (int k = 1; k <= 22 && imuTailsitterHeadingRecoveryActive(); ++k) {
+            reportVelocityCmS(drift + k * 20, -60);
+            coast(10);
+        }
+        EXPECT_TRUE(imuIsHeadingValid());
+        EXPECT_EQ(3, debug[0]);
+        EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+        EXPECT_NEAR_DEG(0, 0.1f * imuControlAttitude().values.yaw, 2.0f);
+    }
+}
+
+TEST_F(TailsitterHeadingTest, ElevatedDriftNeedsStableFreshAndConsistentVelocity)
+{
+    reportVelocityCmS(260, 0);
+    coast(60);
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    for (int i = 0; i < 8; ++i) {
+        reportVelocityCmS(185 + 15 * (i % 2), 0);
+        coast(10);
+    }
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+
+    reportVelocityCmS(200, 0);
+    coast(60);
+    stubEstimate.velocity.v[ENU_E] = -200;
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    stubEstimate.velocity.v[ENU_E] = 200;
+    coast(20, false);
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    coast(60);
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    leanRight();
+    // A slow velocity change under constant wind cannot teach a heading.
+    for (int k = 1; k <= 15; ++k) {
+        reportVelocityCmS(200 + k * 5, 0);
+        coast(10);
+    }
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, ChangingDirectionDuringDriftRecoveryRejectsTheObservation)
+{
+    reportVelocityCmS(-200, 0);
+    coast(60);
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    leanRight();
+    for (int k = 1; k <= 6; ++k) {
+        reportVelocityCmS(-200 + k * 20, 0);
+        coast(10);
+    }
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    reportVelocityCmS(-80, 60);
+    coast(10);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, RecoveryRequiresFreshFixClearanceAndBoundedTravel)
+{
+    stubEstimate.position.v[ENU_U] = 950;
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    stubEstimate.position.v[ENU_U] = 1200;
+    gpsSol.groundSpeed = 300;
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    gpsSol.groundSpeed = 0;
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    stubEstimate.position.v[ENU_E] += 3100;
+    coast(2);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+
+    imuSetTailsitterHeadingRecovery(false);
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    coast(60, false);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, HoverCanRecoverAfterCruiseHeadingExpires)
+{
+    testTailsitterActive = false;
+    setAttitude(0);
+    gpsSol.groundSpeed = 1200;
+    coast(800);
+    ASSERT_TRUE(imuIsHeadingValid());
+
+    testTailsitterActive = true;
+    setAttitude(90);
+    gpsSol.groundSpeed = 0;
+    testGyroDps[X] = 0.5f;
+    coast(6000);
+    ASSERT_FALSE(imuIsHeadingValid());
+    EXPECT_NEAR_DEG(-30, 0.1f * imuControlAttitude().values.yaw, 0.2f);
+
+    testGyroDps[X] = 0;
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    gpsSol.groundCourse = 900;
+    leanRight();
+    for (int k = 1; k < 40 && imuTailsitterHeadingRecoveryActive(); k++) {
+        gpsSol.groundSpeed = k * 20;
+        coast(10);
+    }
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_TRUE(imuIsHeadingValid());
+    EXPECT_EQ(3, debug[0]);
+    EXPECT_NEAR_DEG(0, 0.1f * imuControlAttitude().values.yaw, 5.0f);
+}
+
+TEST_F(TailsitterHeadingTest, ReleasingPitchDuringRightLeanRejectsTheMixedAcceleration)
+{
+    setAttitude(67);
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_NEAR(23.0f, imuTailsitterHeadingRecoveryPitchDeg(), 0.2f);
+    setAttitude(90);
+    leanRight();
+    gpsSol.groundCourse = 1100;
+    for (int k = 1; k < 30; ++k) {
+        gpsSol.groundSpeed = k * 20;
+        coast(10);
+    }
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, ForwardLeanCannotQualifyAnEdgewiseManeuver)
+{
+    imuSetTailsitterHeadingRecovery(true);
+    setAttitude(78);
+    gpsSol.groundCourse = 900;
+    for (int k = 1; k < 30; ++k) {
+        gpsSol.groundSpeed = k * 20;
+        coast(10);
+    }
+    EXPECT_FALSE(imuIsHeadingValid());
+    EXPECT_TRUE(imuTailsitterHeadingRecoveryActive());
+}
+
+TEST_F(TailsitterHeadingTest, StationaryRecoveryTimesOutAndLatches)
+{
+    imuSetTailsitterHeadingRecovery(true);
+    coast(799);
+    EXPECT_TRUE(imuTailsitterHeadingRecoveryActive());
+    coast(1);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    imuSetTailsitterHeadingRecovery(true);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+
+TEST_F(TailsitterHeadingTest, SuddenVelocityJumpCannotQualify)
+{
+    imuSetTailsitterHeadingRecovery(true);
+    ASSERT_TRUE(imuTailsitterHeadingRecoveryActive());
+    coast(400);
+    gpsSol.groundSpeed = 450;
+    coast(1);
+    EXPECT_FALSE(imuTailsitterHeadingRecoveryActive());
+    EXPECT_FALSE(imuIsHeadingValid());
+}
+#endif

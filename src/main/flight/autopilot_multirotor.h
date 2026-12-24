@@ -27,10 +27,25 @@
 #include "pg/autopilot.h"
 
 
-#ifndef USE_WING
+#if !defined(USE_WING) || ENABLE_TAILSITTER
 
+#if ENABLE_TAILSITTER
+extern float hoverAngle[RP_AXIS_COUNT];
+vector2_t hoverPositionErrorCm(void);
+#else
 extern float autopilotAngle[RP_AXIS_COUNT]; // degrees
+#endif
 
+void hoverControlInit(void);
+void hoverResetAltitude(void);
+void hoverAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS);
+void hoverResetPosition(void);
+void hoverSetSticksActive(bool areSticksActive);
+bool hoverPositionControl(void);
+float hoverYawRate(void);
+float hoverThrottle(void);
+
+#ifndef USE_WING
 void autopilotInit(void);
 void resetAltitudeControl(void);
 void setSticksActiveStatus(bool areSticksActive);
@@ -41,6 +56,7 @@ void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targ
 // period. The autopilot control tasks are event driven, so their interval is
 // real rather than the nominal task period.
 timeUs_t autopilotTaskIntervalUs(timeUs_t nominalIntervalUs);
+#endif
 void setTargetVelocity(const vector2_t *velocityEF, bool forceAbort); // for modes that directly command XY EF velocity
 void autopilotHeadingRecovery(bool active, float pitchDeg);
 void pitchForwardOverride(bool request);
@@ -64,9 +80,11 @@ typedef struct {
 // A descent meant to end on the ground. The owner calls this every cycle; later calls carry the
 // landing on, whoever makes them. A pause, another altitudeControl() call or a reset ends it, and
 // the next call starts again from startAltitudeCm.
+#define LANDING_REQUEST_TIMEOUT_US  100000
 void autopilotLand(const landingProfile_t *profile, float startAltitudeCm, timeUs_t taskIntervalUs);
 bool autopilotIsLanding(void);
 float autopilotLandingTargetAltitudeCm(void);
+float autopilotLandingRateCmS(void);
 float getAutopilotThrottle(void);
 void autopilotSetYawTarget(float headingDeg);
 
@@ -84,4 +102,4 @@ void autopilotDisableYawControl(void);
 #define HEADING_HOLD_TASK_RATE_HZ 100 // hz
 void updateHeadingHold(timeUs_t currentTimeUs);
 
-#endif // !USE_WING
+#endif
