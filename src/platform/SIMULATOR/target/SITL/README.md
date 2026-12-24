@@ -44,6 +44,13 @@ Bit 1 pauses the clock. The second word is the cumulative RC packet count for lo
 In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
 as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
 
+### Test clock replay
+Build with `EXTRA_FLAGS="-DSITL_REPLAY_WALLCLOCK"` to include `--replay-clock`.
+Replay is off by default and cannot be combined with `--lockstep`.
+With this option, SITL waits for a test driver to grant wall time in nanoseconds (uint64) on UDP port 9008.
+It returns two uint64 values on localhost port 9009, either 1 and the reached time or 2 and the processed packet's port.
+`--instance n` adds `10 * n` to both ports. `--localhost-only` also limits the replay listener to loopback.
+
 ### settings
 to avoid simulation speed slow down, suggest to set some settings belows:
 
