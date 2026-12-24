@@ -1194,6 +1194,7 @@ void processRxModes(timeUs_t currentTimeUs)
     // plan aborts, degrades to an altitude-only descent rather than doing nothing
     // or hovering indefinitely - legacy emergency-descent parity. Failsafe owns
     // its own degrade path (failsafe.c), so this is switch-only.
+    const bool failsafeAutopilot = failsafePhase() == FAILSAFE_AUTOPILOT;
     bool rescueSwitchRequest = false;
 #if defined(USE_GPS_RESCUE) && ENABLE_RESCUE_PLAN
     bool rescueDescentRequest = false;
@@ -1217,13 +1218,18 @@ void processRxModes(timeUs_t currentTimeUs)
     } else {
         rescueSwitchStaged = false;
         rescueSwitchDescending = false;
+        // Engagement may have been blocked, or failsafe may have staged a
+        // rescue and recovered between RX updates.
+        if (!failsafeAutopilot) {
+            flightPlanNavCancelStagedRescue();
+        }
     }
     flightPlanNavRescueDescent(rescueDescentRequest, currentTimeUs);
 #endif
 
     bool autopilotRequested;
     if (failsafeIsActive()) {
-        autopilotRequested = (failsafePhase() == FAILSAFE_AUTOPILOT);
+        autopilotRequested = failsafeAutopilot;
     } else if (rxAreFlightChannelsValid()) {
         autopilotRequested = (IS_RC_MODE_ACTIVE(BOXAUTOPILOT) && !launchWingHoldWaits()) || rescueSwitchRequest;
     } else {
