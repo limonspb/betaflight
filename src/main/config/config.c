@@ -25,6 +25,10 @@
 
 #include "platform.h"
 
+#if ENABLE_EEPROM_GROUP_RECOVERY
+#include <stdio.h>
+#endif
+
 #include "blackbox/blackbox.h"
 
 #include "build/debug.h"
@@ -834,6 +838,12 @@ void resetEEPROMOnLoadFault(void)
         reason = CONFIG_RESET_BOARD;
     }
 
+#if ENABLE_EEPROM_GROUP_RECOVERY
+    printf("[CONFIG] all settings set to defaults: %s\n",
+           reason == CONFIG_RESET_EMPTY || reason == CONFIG_RESET_CORRUPT ? "no valid stored configuration (new or damaged file)"
+           : reason == CONFIG_RESET_VERSION ? "stored by another EEPROM version"
+           : "stored for another board");
+#endif
     resetEEPROM(reason, detail);
 }
 
