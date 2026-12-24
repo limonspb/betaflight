@@ -1229,9 +1229,12 @@ RAM_CODE static bool mspProcessOutCommand(mspDescriptor_t srcDesc, int16_t cmdMS
         const uint32_t armingDisableFlags = getArmingDisableFlags();
         sbufWriteU32(dst, armingDisableFlags);
 
-        // config state flags - bits to indicate the state of the configuration, reboot required, etc.
-        // other flags can be added as needed
-        sbufWriteU8(dst, (getRebootRequired() << 0));
+        // Optional arming reasons cannot be identified by the flag count alone.
+        uint8_t configState = getRebootRequired() << 0;
+#if ENABLE_TAILSITTER
+        configState |= 1u << 1; // TAIL_MODE precedes ARM_SWITCH
+#endif
+        sbufWriteU8(dst, configState);
 
         // Added in API version 1.46
         // Write CPU temp

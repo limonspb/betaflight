@@ -153,6 +153,9 @@ void accUpdate(timeUs_t currentTimeUs)
     }
 #endif
 
+#if ENABLE_TAILSITTER
+    acc.lastSampleUs = currentTimeUs;
+#endif
     acc.isAccelUpdatedAtLeastOnce = true;
 }
 

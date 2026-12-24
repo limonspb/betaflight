@@ -923,6 +923,45 @@ static void runStickPositions(int passes)
     }
 }
 
+#if ENABLE_TAILSITTER
+extern "C" {
+#include "flight/tailsitter.h"
+static bool mockHoverRequested;
+bool tailsitterUsesHoverFrame(void) { return false; }
+bool tailsitterHoverRequested(void) { return mockHoverRequested; }
+bool gpsRescueIsConfigured(void) { return failsafeUsesGpsRescue() || isModeActivationConditionPresent(BOXGPSRESCUE); }
+bool tailsitterConfigured(void) { return true; }
+bool tailsitterActive(void) { return false; }
+uint32_t tailsitterArmingBlocker(timeUs_t) { return ARMING_DISABLED_TAIL_MODE; }
+void tailsitterSetSwitchAssigned(bool) {}
+}
+
+TEST(ArmingPreventionTest, HoverModeConflictRequiresArmSwitchCycle)
+{
+    setupArmSwitchOnAux1();
+    const bool previous = armingConfig()->gyro_cal_on_first_arm;
+    armingConfigMutable()->gyro_cal_on_first_arm = true;
+    mockHoverRequested = true;
+    setArmSwitch(true);
+    runStickPositions(1);
+    EXPECT_EQ(ARMING_DISABLED_TAIL_MODE | ARMING_DISABLED_ARM_SWITCH, getArmingDisableFlags());
+
+    mockHoverRequested = false;
+    runStickPositions(1);
+    EXPECT_FALSE(ARMING_FLAG(ARMED));
+    EXPECT_EQ(ARMING_DISABLED_ARM_SWITCH, getArmingDisableFlags());
+
+    setArmSwitch(false);
+    runStickPositions(4);
+    setArmSwitch(true);
+    runStickPositions(1);
+    EXPECT_TRUE(ARMING_FLAG(ARMED));
+    setArmSwitch(false);
+    runStickPositions(4);
+    armingConfigMutable()->gyro_cal_on_first_arm = previous;
+}
+#endif
+
 TEST(ArmingPreventionTest, SwitchArmAndDisarmUnchanged)
 {
     setupArmSwitchOnAux1();
