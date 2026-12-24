@@ -22,6 +22,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #define SITL_RATE_WARMUP_SECONDS 0.1
 #define SITL_RATE_WINDOW_SECONDS 0.025
@@ -114,6 +115,7 @@ static inline bool sitlRateEstimatorUpdate(sitlRateEstimator_t *estimator, doubl
 typedef struct sitlPause_s {
     double stillRealTime;
     bool paused;
+    bool flagged;  // the simulator said so (SITL_FDM_FLAG_PAUSED)
 } sitlPause_t;
 
 // Paused: the timestamp did not change for SITL_PAUSE_SECONDS. Returns true when the state changes
@@ -141,9 +143,30 @@ static inline bool sitlPauseEnd(sitlPause_t *pause)
     const bool wasPaused = pause->paused;
 
     pause->paused = false;
+    pause->flagged = false;
     pause->stillRealTime = 0.0;
 
     return wasPaused;
+}
+
+// As sitlPauseUpdate, and a packet flagged paused (SITL_FDM_FLAG_PAUSED) pauses at once; the first packet without
+// the flag ends that pause. A simulator that never sets the flag gets sitlPauseUpdate's detection alone
+static inline bool sitlPauseUpdateFlagged(sitlPause_t *pause, bool flagged, double deltaSim, double deltaReal)
+{
+    const bool wasPaused = pause->paused;
+
+    if (flagged) {
+        pause->paused = true;
+        pause->flagged = true;
+        pause->stillRealTime = 0.0;
+        return !wasPaused;
+    }
+    if (pause->flagged) {
+        sitlPauseEnd(pause);
+    }
+    sitlPauseUpdate(pause, deltaSim, deltaReal);
+
+    return pause->paused != wasPaused;
 }
 
 typedef struct sitlClock_s {
@@ -172,4 +195,81 @@ static inline bool sitlClockUpdate(sitlClock_t *clock, sitlPause_t *pause, doubl
     }
 
     return resumed;
+}
+
+// Lockstep (--lockstep): the Betaflight clock moves only with the simulator's timestamps
+
+#define SITL_LOCKSTEP_MAX_STEP_SECONDS 1.0
+
+typedef enum {
+    SITL_LOCKSTEP_REPEAT,  // the same timestamp again (a resend) or an older one: the clock stays
+    SITL_LOCKSTEP_STEP,    // the clock moved as much as the timestamp
+    SITL_LOCKSTEP_REBASE,  // the first timestamp, one going back or a jump: the clock moved one cycle
+} sitlLockstepResult_e;
+
+typedef struct sitlLockstep_s {
+    uint64_t targetNs;     // the Betaflight clock the main loop runs to
+    int64_t timestampNs;   // the simulator's last timestamp
+    bool started;
+} sitlLockstep_t;
+
+static inline void sitlLockstepInit(sitlLockstep_t *lockstep, uint64_t nowNs)
+{
+    lockstep->targetNs = nowNs;
+    lockstep->timestampNs = 0;
+    lockstep->started = false;
+}
+
+static inline bool sitlLockstepTimestampNs(double timestamp, int64_t *ns)
+{
+    // -ffast-math lets the compiler drop isfinite() and NaN compares: test the bits
+    uint64_t bits;
+    memcpy(&bits, &timestamp, sizeof(bits));
+    if ((bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL || timestamp <= -1e9 || timestamp >= 1e9) {
+        return false;
+    }
+    *ns = (int64_t)(timestamp * 1e9 + (timestamp < 0.0 ? -0.5 : 0.5));
+    return true;
+}
+
+// A timestamp later than the last one moves the clock as much. One up to SITL_LOCKSTEP_MAX_STEP_SECONDS earlier
+// is an old packet (a duplicate, out of order): the clock stays. The first one, one going back further (the
+// simulator restarted) and one more than SITL_LOCKSTEP_MAX_STEP_SECONDS later (a pump handing over to a flight)
+// rebase: the clock moves one cycle (cycleNs), so a single cycle runs on the new values. It never goes back.
+static inline sitlLockstepResult_e sitlLockstepUpdate(sitlLockstep_t *lockstep, double timestamp, uint64_t cycleNs)
+{
+    int64_t timestampNs;
+    if (!sitlLockstepTimestampNs(timestamp, &timestampNs)) {
+        return SITL_LOCKSTEP_REPEAT;
+    }
+    const int64_t deltaNs = timestampNs - lockstep->timestampNs;
+
+    const int64_t maxStepNs = (int64_t)(SITL_LOCKSTEP_MAX_STEP_SECONDS * 1e9);
+    if (lockstep->started && deltaNs <= 0 && deltaNs >= -maxStepNs) {
+        return SITL_LOCKSTEP_REPEAT;
+    }
+    lockstep->timestampNs = timestampNs;
+    if (!lockstep->started || deltaNs < 0 || deltaNs > maxStepNs) {
+        lockstep->started = true;
+        lockstep->targetNs += cycleNs;
+        return SITL_LOCKSTEP_REBASE;
+    }
+    lockstep->targetNs += (uint64_t)deltaNs;
+    return SITL_LOCKSTEP_STEP;
+}
+
+// A packet flagged paused: the clock stays, and the next step counts from this timestamp on
+static inline void sitlLockstepHold(sitlLockstep_t *lockstep, double timestamp)
+{
+    if (lockstep->started) {
+        sitlLockstepTimestampNs(timestamp, &lockstep->timestampNs);
+    }
+}
+
+// The main loop's clock after the passes at nowUs: the gyro task's next start (nextGyroUs, the scheduler's 32-bit
+// time), or nowUs while it is due
+static inline uint64_t sitlLockstepNextUs(uint64_t nowUs, uint32_t nextGyroUs)
+{
+    const int32_t aheadUs = (int32_t)(nextGyroUs - (uint32_t)nowUs);
+    return aheadUs > 0 ? nowUs + (uint64_t)aheadUs : nowUs;
 }

@@ -284,4 +284,7 @@ void taskSystemLoad(timeUs_t currentTimeUs);
 uint32_t getCpuPercentageLate(void);
 void schedulerEnableGyro(void);
 uint16_t getAverageSystemLoadPercent(void);
+#if ENABLE_SIMULATOR_LOCKSTEP
+uint32_t schedulerGetNextGyroCycles(void);
+#endif
 float schedulerGetCycleTimeMultiplier(void);
