@@ -34,6 +34,16 @@ or in an MSYS2 UCRT64 shell (`pacman -S make git python openssl mingw-w64-ucrt-x
 
 Run `obj/betaflight_<version>_SITL.exe --ip 127.0.0.1` (static, no DLLs needed).
 
+### Lockstep
+With `--lockstep`, FDM timestamps drive the scheduler after boot. Wait for a reply before sending the next packet.
+SITL blocks arming (`NOSIM`) until the first advancing flight packet. No packets means no clock progress.
+
+A sender can append two 32-bit unsigned integers after the magnetic field vector in `fdm_packet`.
+Bit 0 of the first word marks idle packets that advance lockstep time while keeping arming disabled.
+Bit 1 pauses the clock. The second word is the cumulative RC packet count for lockstep, or zero if unavailable.
+In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
+as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
+
 ### settings
 to avoid simulation speed slow down, suggest to set some settings belows:
 
