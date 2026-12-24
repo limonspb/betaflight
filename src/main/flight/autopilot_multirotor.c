@@ -34,6 +34,7 @@
 #include "fc/rc_controls.h"
 #include "fc/runtime_config.h"
 
+#include "flight/hover_sticks.h"
 #include "flight/imu.h"
 #include "flight/position.h"
 #include "flight/position_estimator.h"
@@ -167,8 +168,6 @@ static float altitudeKa;
 static float altitudeKf;
 
 // When autopilot hoverThrottle PG is 0, altitude hold captures rcCommand[THROTTLE] on mode entry.
-#define AP_HOVER_THROTTLE_CAPTURE_MIN 1100U
-#define AP_HOVER_THROTTLE_CAPTURE_MAX 1700U
 static uint16_t altHoldCapturedHoverPwm;
 static struct {
     float targetAltitudeCm;
@@ -409,7 +408,7 @@ void autopilotCaptureHoverThrottleForAltHold(void)
         altHoldCapturedHoverPwm = 0;
         return;
     }
-    altHoldCapturedHoverPwm = (uint16_t)lrintf(constrainf(rcThrottleToUs(rcCommand[THROTTLE]), (float)AP_HOVER_THROTTLE_CAPTURE_MIN, (float)AP_HOVER_THROTTLE_CAPTURE_MAX));
+    altHoldCapturedHoverPwm = hoverCapturePwm(rcCommand[THROTTLE]);
 }
 
 void autopilotClearAltHoldHoverThrottle(void)
@@ -714,8 +713,7 @@ void sticksSetTargetVelocity(void)
     const float headingRad = DECIDEGREES_TO_RADIANS(attitude.values.yaw);
     const float cosYaw = cosf(headingRad);
     const float sinYaw = sinf(headingRad);
-    targetVelocity.v[EF_NORTH] = (stickPitch * cosYaw) - (stickRoll * sinYaw);
-    targetVelocity.v[EF_EAST]  = (stickPitch * sinYaw) + (stickRoll * cosYaw);
+    targetVelocity = hoverStickVelocity(stickPitch, stickRoll, cosYaw, sinYaw);
 }
 
 void autopilotSetYawRateLimit(float rateLimitDps)
