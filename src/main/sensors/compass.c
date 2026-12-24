@@ -613,6 +613,9 @@ uint32_t compassUpdate(timeUs_t currentTimeUs)
     }
     // If debug_mode is DEBUG_GPS_RESCUE_HEADING, we should update the magYaw value, after which isNewMagADCFlag will be set false
     mag.isNewMagADCFlag = true;
+#if ENABLE_TAILSITTER
+    mag.lastSampleUs = currentTimeUs;
+#endif
 
     if (magDev.magAlignment == ALIGN_CUSTOM) {
         alignSensorViaMatrix(&mag.magADC, &magDev.rotationMatrix);
