@@ -56,6 +56,7 @@
 
 #include "io/gps.h"
 
+#include "flight/landing.h"
 #include "pg/autopilot.h"
 #include "pg/flight_plan.h"
 #ifdef USE_GPS_RESCUE
@@ -172,13 +173,6 @@
 // depth, sets how fast the craft comes down.
 #define FP_LANDING_TARGET_DEPTH_M 200.0f
 #define FP_LANDING_MIN_RATE_MPS   0.3f
-// Fallback: start touchdown monitoring even if descent was never observed —
-// only near the ground (landing initiated at ground level). At altitude a
-// vehicle that cannot descend must keep trying, not disarm mid-air.
-#define FP_LANDING_ESTABLISH_TIMEOUT_US 5000000u
-// A landing still braking across the ground can stall its descent for a moment at any height, the
-// pitch back lifting it: above landing altitude that is no touchdown until the craft has all but stopped.
-#define FP_TOUCHDOWN_MAX_GROUND_MPS 1.0f
 
 // Injected runtime plans are small synthesised sequences (geofence RTH,
 // failsafe rescue); MAVLink-scale plans stay in the PG store.
@@ -361,9 +355,7 @@ static struct {
 
     // Landing state
     float landingRateMps;       // the rate this landing was commanded to descend at
-    timeUs_t landingStartUs;
-    timeUs_t touchdownQuietStartUs;
-    bool landingDescentEstablished;
+    landingDetector_t touchdown;
 
 #ifdef USE_WING
     timeUs_t positionLostUs;    // when the position estimate went, 0 while it is valid
@@ -1678,50 +1670,20 @@ static void startLanding(timeUs_t currentTimeUs, float targetEastM, float target
     fp.landingRateMps = descentMps;
 
     fp.state = FP_NAV_LANDING;
-    fp.landingStartUs = currentTimeUs;
-    fp.touchdownQuietStartUs = 0;
-    fp.landingDescentEstablished = false;
+    fp.touchdown = (landingDetector_t){ .startUs = currentTimeUs };
 }
 
 static void updateLanding(timeUs_t currentTimeUs)
 {
     const positionEstimate3d_t *est = positionEstimatorGetEstimate();
-    const float verticalVelocityCmS = est->velocity.v[ENU_U];
-    const float commandedDescentCmS = fp.landingRateMps * 100.0f;
-
     if (fp.state == FP_NAV_LANDING) {
         positionNavLowerTargetAltitude(est->position.v[ENU_U] * 0.01f - FP_LANDING_TARGET_DEPTH_M);
     }
 
-    if (!fp.landingDescentEstablished
-        && verticalVelocityCmS < -0.25f * commandedDescentCmS) {
-        fp.landingDescentEstablished = true;
-    }
-
-    const bool belowLandingAltitude = isBelowLandingAltitude();
-    const float groundSpeedMps = sqrtf(sq(est->velocity.v[ENU_E]) + sq(est->velocity.v[ENU_N])) * 0.01f;
-    const bool monitorTouchdown = (fp.landingDescentEstablished
-            && (belowLandingAltitude || groundSpeedMps < FP_TOUCHDOWN_MAX_GROUND_MPS))
-        || (belowLandingAltitude
-            && cmpTimeUs(currentTimeUs, fp.landingStartUs) >= (timeDelta_t)FP_LANDING_ESTABLISH_TIMEOUT_US);
-    if (!monitorTouchdown) {
-        fp.touchdownQuietStartUs = 0;
-        return;
-    }
-
-    // Touchdown: descent has stopped despite being commanded, and the vehicle
-    // is not moving vertically. A descent at the commanded rate must never
-    // count as quiet, whatever landingVelocityThreshold is configured to.
-    const bool descentStopped = verticalVelocityCmS > -0.25f * commandedDescentCmS;
-    if (descentStopped && fabsf(verticalVelocityCmS) < autopilotConfig()->landingVelocityThreshold) {
-        if (fp.touchdownQuietStartUs == 0) {
-            fp.touchdownQuietStartUs = currentTimeUs;
-        } else if (cmpTimeUs(currentTimeUs, fp.touchdownQuietStartUs) >= (timeDelta_t)((uint32_t)autopilotConfig()->landingDetectionTime * 100000u)) {
-            completePlan();
-            disarm(DISARM_REASON_LANDING);
-        }
-    } else {
-        fp.touchdownQuietStartUs = 0;
+    if (landingDetected(&fp.touchdown, currentTimeUs, est, fp.landingRateMps * 100.0f, isBelowLandingAltitude(),
+            autopilotConfig()->landingVelocityThreshold, autopilotConfig()->landingDetectionTime)) {
+        completePlan();
+        disarm(DISARM_REASON_LANDING);
     }
 }
 #endif // !USE_WING
@@ -2007,9 +1969,7 @@ void flightPlanNavRescueDescent(bool request, timeUs_t currentTimeUs)
     if (!fp.rescueDescentActive) {
         fp.rescueDescentActive = true;
         fp.landingRateMps = MAX(FP_LANDING_MIN_RATE_MPS, gpsRescueConfig()->descendRate * 0.01f);
-        fp.landingStartUs = currentTimeUs;
-        fp.touchdownQuietStartUs = 0;
-        fp.landingDescentEstablished = false;
+        fp.touchdown = (landingDetector_t){ .startUs = currentTimeUs };
         altHoldSetEmergencyDescent(true, (float)gpsRescueConfig()->descendRate);
     }
     // A wing's sink can stop in the air, which this would take for a touchdown.
