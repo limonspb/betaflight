@@ -35,6 +35,9 @@
 #define TAILSITTER_RATE_TO_HOVER_MAX 180
 #define TAILSITTER_RATE_TO_CRUISE_MIN 10
 #define TAILSITTER_RATE_TO_CRUISE_MAX 180
+#define TAILSITTER_MIN_THROTTLE_MAX 100
+#define TAILSITTER_CRASH_ANGLE_MAX 90
+#define VTOL_TRANSITION_DISTANCE_MAX 200
 
 typedef enum {
     TAILSITTER_BELLY,
@@ -49,6 +52,12 @@ typedef struct tailsitterConfig_s {
     uint8_t rateToCruiseDps;
     uint8_t reservedV2; // Keep the saved offsets of the following fields.
     uint8_t pilotOrientation;
+    uint8_t legacyVtolLand; // The old default ON did not imply an opt-in.
+    uint8_t minThrottlePercent;
+    uint8_t crashAngleDeg;
+    uint8_t reserved[7]; // Former navigation gains in longer v2 records.
+    uint8_t vtolTransitionDistanceM;
+    uint8_t gpsRescueVtolLand;
 } tailsitterConfig_t;
 
 PG_DECLARE(tailsitterConfig_t, tailsitterConfig);

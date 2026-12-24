@@ -60,6 +60,9 @@ typedef enum {
 } magSensor_e;
 
 typedef struct mag_s {
+#if ENABLE_TAILSITTER
+    timeUs_t lastSampleUs;
+#endif
     bool isNewMagADCFlag;
     vector3_t magADC;
 } mag_t;

@@ -81,6 +81,9 @@ extern "C" {
     static tailsitterState_e frame;
     tailsitterConfig_t tailsitterConfig_System;
     bool tailsitterConfigured(void) { return hoverReferenceDeg != 0; }
+    bool tailsitterNavFailed(void) { return false; }
+    static bool missingHold;
+    bool tailsitterHoldUnavailable(void) { return missingHold; }
     tailsitterState_e tailsitterState(void) { return frame; }
     bool tailsitterActive(void) { return hoverReferenceDeg != 0; }
     float tailsitterReferenceAngleDeg(void) { return hoverReferenceDeg; }
@@ -1464,6 +1467,20 @@ TEST_F(OsdTest, HoverModeAndPilotAngles)
     }
 
     frame = TS_HOVER;
+    missingHold = true;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "LOSS-H");
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "LOSS-H");
+    flightModeFlags |= FAILSAFE_MODE;
+    displayClearScreen(&testDisplayPort, DISPLAY_CLEAR_WAIT);
+    osdRefresh();
+    displayPortTestBufferSubstring(1, 2, "!FS!-H");
+    flightModeFlags = ANGLE_MODE;
+    missingHold = false;
     rMat.m[NWU_U][X] = cosf(DEGREES_TO_RADIANS(10));
     rMat.m[NWU_U][Y] = 0;
     rMat.m[NWU_U][Z] = sinf(DEGREES_TO_RADIANS(10));
@@ -1473,6 +1490,7 @@ TEST_F(OsdTest, HoverModeAndPilotAngles)
     EXPECT_NEAR(0, imuPilotAttitude().values.pitch, 1);
     tailsitterConfigMutable()->pilotOrientation = TAILSITTER_RIGHT_WING;
     EXPECT_NEAR(-100, imuPilotAttitude().values.roll, 1);
+    EXPECT_NEAR(100, imuControlAttitude().values.pitch, 1);
     EXPECT_EQ(previousAttitude.values.pitch, attitude.values.pitch);
     tailsitterConfigMutable()->pilotOrientation = TAILSITTER_BELLY;
     hoverReferenceDeg = 0;
@@ -1537,6 +1555,7 @@ TEST_F(OsdTest, ControlFrameHeadingAndHorizon)
         displayPortTestBufferSubstring(1, 2, "%c", left ? SYM_ARROW_EAST : SYM_ARROW_WEST);
         displayPortTestBufferSubstring(6, 3, "%c", left ? SYM_HEADING_W : SYM_HEADING_E);
         EXPECT_EQ(left ? 2700 : 900, imuPilotAttitude().values.yaw);
+        EXPECT_EQ(0, imuControlAttitude().values.yaw);
     }
     // A 45 degree reference, facing east and banked 30 degrees.
     const float c = sqrtf(.5f);
@@ -1544,6 +1563,7 @@ TEST_F(OsdTest, ControlFrameHeadingAndHorizon)
     hoverReferenceDeg = 45;
     rMat = {{{-.5f*c, b, -.5f*c}, {-c, 0, c}, {b*c, .5f, b*c}}};
     EXPECT_NEAR(1309, imuPilotAttitude().values.yaw, 1);
+    EXPECT_NEAR(900, imuControlAttitude().values.yaw, 1);
     tailsitterConfigMutable()->pilotOrientation = TAILSITTER_BELLY;
     hoverReferenceDeg = 0;
     rMat = oldRotation;
