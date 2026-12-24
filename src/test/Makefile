@@ -829,7 +829,9 @@ sitl_gyro_unittest_SRC := \
 sitl_gyro_unittest_INCLUDE_DIRS := \
 		$(ROOT)/src/platform/SIMULATOR
 
+sitl_rate_unittest_DEFINES := ENABLE_SIMULATOR_LOCKSTEP=1
 sitl_rate_unittest_SRC := \
+		$(USER_DIR)/fc/runtime_config.c \
 		$(TEST_DIR)/sitl_rate_unittest_c.c
 
 sitl_rate_unittest_INCLUDE_DIRS := \
