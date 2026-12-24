@@ -51,6 +51,9 @@
 #include "flight/launch_wing.h"
 #include "flight/mixer.h"
 #include "flight/tailsitter.h"
+#if ENABLE_TAILSITTER && defined(USE_ALTITUDE_HOLD)
+#include "flight/tailsitter_landing.h"
+#endif
 
 #include "io/gps.h"
 
@@ -83,6 +86,9 @@ const char pidNames[] =
 FAST_DATA_ZERO_INIT uint32_t targetPidLooptime;
 FAST_DATA_ZERO_INIT pidAxisData_t pidData[XYZ_AXIS_COUNT];
 FAST_DATA_ZERO_INIT pidRuntime_t pidRuntime;
+#if ENABLE_TAILSITTER
+static bool navigationControlsRates;
+#endif
 
 #if defined(USE_THROTTLE_BOOST)
 FAST_DATA_ZERO_INIT float throttleBoost;
@@ -640,6 +646,11 @@ STATIC_UNIT_TESTED FAST_CODE_NOINLINE float pidLevel(int axis, const pidProfile_
     //  angle feedforward must be heavily filtered, at the PID loop rate, with limited user control over time constant
     // it MUST be very delayed to avoid early overshoot and being too aggressive
     angleFeedforward = pt3FilterApply(&pidRuntime.angleFeedforwardPt3[axis], angleFeedforward);
+#if ENABLE_TAILSITTER
+    if (navigationControlsRates) {
+        angleFeedforward = 0.0f;
+    }
+#endif
 #endif
 
     float angleTarget = angleLimit * currentPidSetpoint * maxSetpointRateInv;
@@ -1025,6 +1036,26 @@ static FAST_CODE_NOINLINE void disarmOnImpact(float threshold, bool autoLanding)
     DEBUG_SET(DEBUG_EZLANDING, 7, lrintf(acc.jerkMagnitude * 1e3f));          //!< Jerk Magnitude [unit:0.001g/s]
 }
 
+static void checkLandingImpact(timeUs_t now)
+{
+    bool autoLanding = isAutoLandingActive();
+#if ENABLE_TAILSITTER && defined(USE_ALTITUDE_HOLD)
+    if (tailsitterLandingActive()) {
+        if (!tailsitterLandingDescending(now)) {
+            return;
+        }
+        autoLanding = isBelowLandingAltitude();
+    }
+#else
+    UNUSED(now);
+#endif
+    if (pidRuntime.useEzDisarm) {
+        disarmOnImpact(pidRuntime.landingDisarmThreshold, autoLanding);
+    } else if (autoLanding) {
+        disarmOnImpact(AUTO_LANDING_DISARM_THRESHOLD, autoLanding);
+    }
+}
+
 #ifdef USE_LAUNCH_CONTROL
 #define LAUNCH_CONTROL_MAX_RATE 100.0f
 #define LAUNCH_CONTROL_MIN_RATE 5.0f
@@ -1273,12 +1304,7 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
     rotateItermAndAxisError();
 
-    const bool autoLanding = isAutoLandingActive();
-    if (pidRuntime.useEzDisarm) {
-        disarmOnImpact(pidRuntime.landingDisarmThreshold, autoLanding);
-    } else if (autoLanding) {
-        disarmOnImpact(AUTO_LANDING_DISARM_THRESHOLD, autoLanding);
-    }
+    checkLandingImpact(currentTimeUs);
 
 #ifdef USE_CHIRP
 
@@ -1376,6 +1402,17 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
         pidRuntime.inCrashRecoveryMode = false;
         BEEP_OFF;
     }
+#ifdef USE_ALTITUDE_HOLD
+    if (tailsitterLandingActive() && tailsitterLandingCrash(currentTimeUs, wasThrottleRaised())) {
+        setArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
+        disarm(DISARM_REASON_CRASH_PROTECTION);
+    }
+#endif
+    navigationControlsRates = tailsitter.navigation;
+    if (navigationControlsRates) {
+        levelMode = LEVEL_MODE_RP;
+        pidRuntime.angleYawSetpoint = 0.0f;
+    }
     if (tailsitter.weight >= 1.0f) {
         levelMode = LEVEL_MODE_OFF;  // The virtual frame supplies the ANGLE target.
     }
@@ -1394,6 +1431,9 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
         float currentPidSetpoint = getSetpointRate(axis);
 #if ENABLE_TAILSITTER
         float spaRate = currentPidSetpoint;
+        if (navigationControlsRates) {
+            currentPidSetpoint = 0.0f;
+        }
 #endif
         if (pidRuntime.maxVelocity[axis]
 #if ENABLE_TAILSITTER
@@ -1560,7 +1600,9 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
             pidSetpointDelta = getFeedforward(axis);
         }
 #if ENABLE_TAILSITTER
-        if (tailsitter.weight > 0.0f) {
+        if (navigationControlsRates) {
+            pidSetpointDelta = 0.0f;
+        } else if (tailsitter.weight > 0.0f) {
             pidSetpointDelta += tailsitter.weight * (tailsitter.feedforward.v[axis] - pidSetpointDelta);
         }
 #endif

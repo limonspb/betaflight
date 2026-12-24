@@ -145,5 +145,6 @@ const char * const debugModeNames[DEBUG_COUNT] = {
     [DEBUG_PB04] = "PB04",
 #if ENABLE_TAILSITTER
     [DEBUG_TAILSITTER] = "TAILSITTER",
+    [DEBUG_TAILSITTER_HEADING] = "TAILSITTER_HEADING",
 #endif
 };

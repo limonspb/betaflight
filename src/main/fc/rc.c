@@ -727,6 +727,9 @@ FAST_CODE void processRcCommand(void)
         // Autopilot yaw control including GPS Rescue. A yaw stick deflection past
         // the deadband hands yaw back to the pilot.
         yawFromAutopilot = autopilotYawControlActive()
+#if ENABLE_TAILSITTER
+            && frame != TAILSITTER_RC_RECOVERY
+#endif
             && fabsf(rcCommand[FD_YAW]) < rcUsSpanToNorm(autopilotConfig()->stickDeadband);
 
         for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {

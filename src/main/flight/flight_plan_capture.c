@@ -121,6 +121,9 @@ void flightPlanCaptureUpdate(timeUs_t currentTimeUs, bool switchActive, bool cha
             if (flightPlanNavGetMissionIndex() >= plan->waypointCount) {
                 flightPlanNavMissionChanged();
             }
+#if ENABLE_TAILSITTER
+            flightPlanNavUpdateVtol();
+#endif
             setMessage(currentTimeUs, "WP%d DELETED", plan->waypointCount + 1);
         }
     } else if (!switchActive && switchWas && !deleteFired && pressAccepted) {

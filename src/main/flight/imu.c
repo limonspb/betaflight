@@ -43,6 +43,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/tailsitter.h"
+#include "flight/tailsitter_heading.h"
 #include "fc/rc.h"
 
 #include "io/gps.h"
@@ -209,6 +210,9 @@ void imuConfigure(uint16_t throttle_correction_angle, uint8_t throttle_correctio
 void imuInit(void)
 {
     canUseGPSHeading = false;
+#if ENABLE_TAILSITTER
+    tailsitterHeadingReset();
+#endif
     imuComputeRotationMatrix();
 
 #if ENABLE_SIMULATOR_MULTITHREAD
@@ -220,6 +224,13 @@ void imuInit(void)
 
 bool imuIsHeadingValid(void)
 {
+#if ENABLE_TAILSITTER
+    if (tailsitterConfigured()) {
+        const timeUs_t now = micros();
+        return tailsitterHeadingValid(now)
+            || (tailsitterInCruise() && canUseGPSHeading && imuAttitudeIsFresh(now) && !gyroOverflowDetected());
+    }
+#endif
 #ifdef USE_MAG
     if (compassEnabledAndCalibrated()) {
         return true;
@@ -532,7 +543,7 @@ static float imuCalcKpGain(timeUs_t currentTimeUs, bool useAcc, float *gyroAvera
 #ifdef USE_GPS
 
 // IMU groundspeed gain heuristic
-static float imuCalcGroundspeedGain(float dt)
+static float imuCalcGroundspeedGain(float dt, bool useMag)
 {
     const bool isWing = isFixedWing();  // different weighting for airplane aerodynamic
 
@@ -573,12 +584,7 @@ static float imuCalcGroundspeedGain(float dt)
         pitchSuppression = (pitchSuppression >= 0) ? pitchSuppression : 0.0f; // zero if flat or pitched backwards
     }
     // 5. Suppress GPS correction generally when a mag is present (favour Mag)
-    float MagSuppression = 1.0f;
-#ifdef USE_MAG
-    if (compassEnabledAndCalibrated()) {
-        MagSuppression = 0.1f; // 10x slower than without mag, needs strong fast forward flight to adjust mag heading to gps cog
-    }
-#endif
+    const float MagSuppression = useMag ? 0.1f : 1.0f;
 
     return speedBasedGain * yawSuppression * rollSuppression * pitchSuppression * MagSuppression;
     // NOTES : these heuristic suppressions make sense with normal pilot inputs and normal flight patterns
@@ -809,13 +815,26 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
 #endif
     const float dt = deltaT * 1e-6f;
 
+    float gyroAverage[XYZ_AXIS_COUNT];
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; ++axis) {
+        gyroAverage[axis] = gyroGetFilteredDownsampled(axis);
+    }
+
     // *** magnetometer based error estimate ***
     bool useMag = false;   // mag will suppress GPS correction
     float magErr = 0;
 
+#if ENABLE_TAILSITTER
+    const bool tailsitter = tailsitterConfigured();
+#endif
 #ifdef USE_MAG
-    if (compassEnabledAndCalibrated()) {
-        useMag = true;
+    useMag = compassEnabledAndCalibrated();
+#if ENABLE_TAILSITTER
+    if (tailsitter && useMag) {
+        useMag = tailsitterCompassUsable(currentTimeUs);
+    }
+#endif
+    if (useMag) {
         magErr = imuCalcMagErr();
     }
 #endif
@@ -832,14 +851,30 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     // larger at speed), so the mag dominates at low speed and GPS COG supplements at
     // higher speed.  GPS rescue overrides groundspeedGain with its own schedule.
     float cogErr = 0;
+#if ENABLE_TAILSITTER
+    if (tailsitter) {
+        float gain = 0.0f;
+        float error = 0.0f;
+#ifdef USE_GPS
+        if (!tailsitterActive() && fabsf(rMat.m[NWU_U][X]) < 0.70710678f) {
+            gain = imuCalcGroundspeedGain(dt, useMag);
+            error = imuCalcCourseErr(DECIDEGREES_TO_RADIANS(gpsSol.groundCourse));
+        }
+#endif
+        cogErr = tailsitterHeadingUpdate(currentTimeUs, dt, gyroAverage, useMag, magErr, gain, error);
+    }
+#endif
 #if defined(USE_GPS)
     if (sensors(SENSOR_GPS)
+#if ENABLE_TAILSITTER
+        && !tailsitter
+#endif
         && STATE(GPS_FIX) && gpsSol.numSat > GPS_MIN_SAT_COUNT) {
         static bool gpsHeadingInitialized = false;  // TODO - this really should relate to whether or not the imu is oriented
 
         if (gpsHeadingInitialized) {
             // IMU yaw gain to be applied in imuMahonyAHRSupdate is modified by likely association between heading of the aircraft and GPS ground course
-            const float groundspeedGain = imuCalcGroundspeedGain(dt); // 0.0 - 10.0, heuristic based on GPS speed, pitch angle, roll angle, and yaw inputs
+            const float groundspeedGain = imuCalcGroundspeedGain(dt, useMag); // 0.0 - 10.0, heuristic based on GPS speed, pitch angle, roll angle, and yaw inputs
             const float courseOverGround = DECIDEGREES_TO_RADIANS(gpsSol.groundCourse);
             const float imuCourseError = imuCalcCourseErr(courseOverGround);
 
@@ -863,11 +898,6 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
 #else
     UNUSED(useMag);
 #endif
-
-    float gyroAverage[XYZ_AXIS_COUNT];
-    for (int axis = 0; axis < XYZ_AXIS_COUNT; ++axis) {
-        gyroAverage[axis] = gyroGetFilteredDownsampled(axis);
-    }
 
     const vector3_t *accAdc = &acc.accADC;
     float accMagnitude = acc.accMagnitude;
@@ -1072,6 +1102,11 @@ void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v)
 }
 
 #if ENABLE_TAILSITTER
+timeUs_t imuAttitudeSampleTimeUs(void)
+{
+    return attitudeSampleUs;
+}
+
 bool imuAttitudeIsFresh(timeUs_t now)
 {
     // A sample can arrive just after the scheduler timestamps the task.

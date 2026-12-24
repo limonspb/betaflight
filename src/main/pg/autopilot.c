@@ -40,8 +40,8 @@
 #else
 #define DEFAULT_WAYPOINT_ARRIVAL_RADIUS 500     // 5m for FLYOVER/FLYBY
 #define DEFAULT_GEOFENCE_ACTION AP_GEOFENCE_LAND // Land at current position
-#define DEFAULT_LANDING_DESCENT_RATE 50         // 50 cm/s = 0.5 m/s descent rate
-#define DEFAULT_LANDING_DETECTION_TIME 10       // 1 second below landing altitude for touchdown
+#define DEFAULT_LANDING_DESCENT_RATE AP_HOVER_TOUCHDOWN_CM_S
+#define DEFAULT_LANDING_DETECTION_TIME AP_HOVER_DETECTION_DS
 #define AUTOPILOT_CONFIG_VERSION_BUILD AUTOPILOT_CONFIG_VERSION
 #endif
 
@@ -50,7 +50,7 @@ PG_REGISTER_WITH_RESET_TEMPLATE(autopilotConfig_t, autopilotConfig, PG_AUTOPILOT
 PG_RESET_TEMPLATE(autopilotConfig_t, autopilotConfig,
     .landingAltitudeM = 7,
     .hoverThrottle = AP_HOVER_THROTTLE_DEFAULT,
-    .throttleMin = 1100,
+    .throttleMin = AUTOPILOT_THROTTLE_MIN_DEFAULT,
     .throttleMax = 1900,
     .altitudeP = 30,
     .altitudeI = 30,

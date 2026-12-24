@@ -51,6 +51,55 @@ extern "C" {
     #include "pg/pos_hold.h"
     #include "pg/rx.h"
 
+#if ENABLE_TAILSITTER
+    #include "flight/tailsitter.h"
+    #include "flight/tailsitter_heading.h"
+    #include "flight/tailsitter_landing.h"
+    #include "flight/tailsitter_nav.h"
+    #include "pg/tailsitter.h"
+
+    tailsitterConfig_t tailsitterConfig_System;
+    #include "sensors/gyro.h"
+    #include "fc/rc_controls.h"
+    #include "io/gps.h"
+    gyroConfig_t gyroConfig_System;
+    rcControlsConfig_t rcControlsConfig_System;
+    gpsSolutionData_t gpsSol;
+    attitudeEulerAngles_t imuControlAttitude(void) { return attitude; }
+    float getAltitudeAccelerationControl(void) { return 0; }
+    bool positionNavTargetReached(void) { return false; }
+    static bool configured, recovery, failed;
+    static hoverTarget_t target;
+    bool isFixedWing(void) { return true; }
+    bool rxAreFlightChannelsValid(void) { return true; }
+    bool tailsitterConfigured(void) { return configured; }
+    bool tailsitterActive(void) { return configured; }
+    bool tailsitterInHover(void) { return tailsitterActive(); }
+    bool tailsitterHoverRequested(void) { return tailsitterActive(); }
+    bool tailsitterHoverControlled(timeUs_t) { return tailsitterActive(); }
+    bool tailsitterTiltExceeded(timeUs_t, uint8_t) { return false; }
+    bool tailsitterNavFailed(void) { return failed; }
+    bool tailsitterRateRecovery(void) { return recovery; }
+    bool imuIsHeadingValid(void) { return true; }
+    timeUs_t imuAttitudeSampleTimeUs(void) { return micros(); }
+    void imuSetTailsitterHeadingRecovery(bool) {}
+    void tailsitterNavReset(void) { target = {}; }
+    float tailsitterAutoThrottle(float throttle, uint16_t) { return throttle; }
+    void tailsitterPositionReset(void) {}
+    bool tailsitterPositionReady(timeUs_t) { return true; }
+    bool tailsitterPositionControl(timeUs_t) { return true; }
+    bool tailsitterNavUpdate(timeUs_t, timeUs_t interval, const hoverTarget_t *goal, float *throttle) {
+        if (tailsitterLandingRateCmS() > 0) {
+            const float rate = tailsitterLandingRateCmS();
+            const landingProfile_t profile = {rate, rate};
+            autopilotLand(&profile, goal->altitudeM * 100, interval);
+        }
+        target = *goal;
+        *throttle = 0.52f;
+        return !failed;
+    }
+#endif
+
     extern uint8_t __config_start;
     extern uint8_t __config_end;
 
@@ -96,6 +145,12 @@ extern "C" {
     float getRcDeflection(int axis) { return axis == FD_PITCH ? testPitchDeflection : testRollDeflection; }
     float getRcDeflectionAbs(int axis) { return fabsf(getRcDeflection(axis)); }
     bool failsafeIsActive(void) { return testFailsafe; }
+#if ENABLE_TAILSITTER
+    float rcCommand[4];
+    throttleStatus_e calculateThrottleStatus(void) { return rcCommand[THROTTLE] == 0 ? THROTTLE_LOW : THROTTLE_HIGH; }
+    bool tailsitterPilotHold(void) { return !altHoldDescending() && !FLIGHT_MODE(AUTOPILOT_MODE); }
+    vector2_t tailsitterPilotTilt(void) { return {{testRollDeflection, testPitchDeflection}}; }
+#endif
     bool positionEstimatorTakeUpdate(positionEstimatorConsumer_e) { return true; }
     const positionEstimate3d_t *positionEstimatorGetEstimate(void) { return &testEstimate; }
     bool positionEstimatorIsValidXY(void) { return testEstimate.isValidXY; }
@@ -114,7 +169,8 @@ extern "C" {
     float testTpaCruiseSpeedMs;
     float pidGetWingTpaSpeed(void) { return testTpaSpeedMs; }
     float pidWingTpaSteadySpeed(float throttle) { return throttle > 0.0f ? testTpaCruiseSpeedMs : 0.0f; }
-    bool isAltitudeAvailable(void) { return true; }
+    static bool altitudeAvailable = true;
+    bool isAltitudeAvailable(void) { return altitudeAvailable; }
 }
 
 #include "unittest_macros.h"
@@ -159,6 +215,12 @@ static void resetForTest(void)
     testNavCommand = {};
     testNavVelocityCmS = {};
     testDisarms = 0;
+#if ENABLE_TAILSITTER
+    *tailsitterConfigMutable() = {};
+    configured = failed = recovery = false;
+    tailsitterLandingReset();
+    target = {};
+#endif
     testThrown = false;
     acc.accMagnitude = 1.0f;
     brake(0.0f);
@@ -1811,3 +1873,196 @@ TEST(AutopilotWingTest, MotorStopOnlyWhileALegAsksForIt)
     autopilotWingClearLimits(AP_WING_LIMITS_LEG);
     EXPECT_FALSE(autopilotWingMotorStopRequested());
 }
+
+#if ENABLE_TAILSITTER
+TEST(AutopilotWingTest, HoverAltitudeUsesThrottleAndParksAtBothNeutralPositions)
+{
+    engageAltHold();
+    configured = true;
+    autopilotConfigMutable()->hoverThrottle = 1580;
+    altHoldConfigMutable()->climbRate = 50;
+    altHoldConfigMutable()->deadband = 20;
+    testPitchDeflection = 1;
+    rcCommand[THROTTLE] = 0;
+    runAltHold(10);
+    const float entry = holdTargetCm();
+    EXPECT_EQ(entry, testAltitudeCm);
+    EXPECT_FLOAT_EQ(1, target.pilotTilt.y);
+    EXPECT_FLOAT_EQ(0, target.climbMps);
+    rcCommand[THROTTLE] = 1;
+    runAltHold(10);
+    EXPECT_NEAR(entry + 50, holdTargetCm(), .01f);
+    EXPECT_FLOAT_EQ(5, target.climbMps);
+    EXPECT_FLOAT_EQ(5, target.rateLimitMps);
+    for (float neutral : {0.58f, 0.47f, 0.66f, 0.0f}) {
+        rcCommand[THROTTLE] = neutral;
+        runAltHold(10);
+        EXPECT_FLOAT_EQ(0, target.climbMps);
+        EXPECT_NEAR(entry + 50, holdTargetCm(), .01f);
+    }
+    rcCommand[THROTTLE] = .232f;
+    runAltHold(1);
+    EXPECT_NEAR(-2.5f, target.climbMps, .001f);
+    altHoldConfigMutable()->deadband = 0;
+    runAltHold(1);
+    EXPECT_FLOAT_EQ(0, target.climbMps);
+    flightModeFlags = 0;
+    runAltHold(1);
+    EXPECT_FALSE(autopilotThrottleValid());
+}
+
+TEST(AutopilotWingTest, HoverCollectiveCaptureSurvivesAnEstimateGap)
+{
+    engageAltHold();
+    configured = true;
+    autopilotConfigMutable()->hoverThrottle = 0;
+    altHoldConfigMutable()->climbRate = 50;
+    rcCommand[THROTTLE] = .58f;
+    runAltHold(1);
+    EXPECT_EQ(1580, autopilotGetEffectiveHoverThrottlePwm());
+    altitudeAvailable = false;
+    rcCommand[THROTTLE] = 0;
+    runAltHold(1);
+    altitudeAvailable = true;
+    runAltHold(1);
+    EXPECT_EQ(1580, autopilotGetEffectiveHoverThrottlePwm());
+    flightModeFlags = 0;
+    runAltHold(1);
+    EXPECT_EQ(AP_HOVER_THROTTLE_DEFAULT, autopilotGetEffectiveHoverThrottlePwm());
+}
+
+TEST(AutopilotWingTest, HoverPositionEnablesHeadingHoldOnlyForPilotPositionHold)
+{
+    engagePosHold();
+    configured = true;
+    testRollDeflection = testPitchDeflection = 1;
+    runPosHold(1);
+    runAltHold(1);
+    EXPECT_TRUE(target.pilot && target.holdXY);
+    EXPECT_TRUE(autopilotYawControlActive());
+    flightModeFlags |= AUTOPILOT_MODE;
+    EXPECT_FALSE(autopilotYawControlActive());
+    flightModeFlags &= ~AUTOPILOT_MODE;
+    EXPECT_TRUE(isAutopilotInControl());
+    EXPECT_FLOAT_EQ(1, target.pilotTilt.x);
+    EXPECT_FLOAT_EQ(1, target.pilotTilt.y);
+    testRollDeflection = testPitchDeflection = .05f;
+    setPositionCm(300, 400);
+    runAltHold(1);
+    EXPECT_TRUE(target.holdXY);
+    setVelocityCmS(0, 0);
+    setPositionCm(500, 600);
+    runAltHold(1);
+    EXPECT_TRUE(target.holdXY);
+    EXPECT_TRUE(target.pilot);
+}
+
+TEST(AutopilotWingTest, PilotHoldKeepsCollectiveThroughMissingGuidance)
+{
+    engageAltHold();
+    configured = true;
+    runVertical(2300, 1);
+    EXPECT_TRUE(target.hover);
+    EXPECT_FLOAT_EQ(23, target.altitudeM);
+    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
+    EXPECT_TRUE(autopilotThrottleValid());
+    recovery = true;
+    runVertical(2400, 1);
+    EXPECT_FLOAT_EQ(24, target.altitudeM);
+    EXPECT_TRUE(autopilotThrottleValid());
+    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
+    recovery = false;
+    failed = true;
+    EXPECT_TRUE(autopilotThrottleValid());
+    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
+    runVertical(2300, 1);
+    flightModeFlags |= AUTOPILOT_MODE;
+    EXPECT_TRUE(autopilotThrottleValid());
+    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
+    flightModeFlags &= ~AUTOPILOT_MODE;
+    failed = false;
+    EXPECT_TRUE(autopilotThrottleValid());
+    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
+}
+
+TEST(AutopilotWingTest, RecoveryNearHomeCannotTriggerWingTouchdown)
+{
+    engageAltHold();
+    configured = recovery = true;
+    armingFlags = ARMED;
+    testEstimate.isValidZ = true;
+    testAltitudeCm = 400;
+    altHoldSetEmergencyDescent(true, 70);
+    runAltHold(10);
+    EXPECT_FALSE(autopilotWingMotorStopRequested());
+    EXPECT_TRUE(autopilotThrottleValid());
+    EXPECT_EQ(0, testDisarms);
+    altHoldSetEmergencyDescent(false, 0);
+    armingFlags = 0;
+}
+
+TEST(AutopilotWingTest, LandingProfileUsesHeightAboveSite)
+{
+    engageAltHold();
+    configured = true;
+    testEstimate.isValidZ = true;
+    autopilotConfigMutable()->landingAltitudeM = 12;
+    const landingProfile_t profile = {50, 200};
+    for (float ground : {50.0f, -50.0f}) {
+        tailsitterLandingReset();
+        tailsitterLandingEmergency();
+        float height = ground + 5;
+        testAltitudeCm = height * 100;
+        tailsitterLandingUpdate(micros(), ground, 2, &height);
+        autopilotLand(&profile, testAltitudeCm, 10000);
+        EXPECT_FLOAT_EQ(50, autopilotLandingRateCmS());
+        EXPECT_TRUE(isBelowLandingAltitude());
+        EXPECT_NEAR(testAltitudeCm - .5f, autopilotLandingTargetAltitudeCm(), .01f);
+        testAltitudeCm += 3000;
+        EXPECT_FALSE(isBelowLandingAltitude());
+        testMicros += LANDING_REQUEST_TIMEOUT_US;
+    }
+}
+
+TEST(AutopilotWingTest, EmergencyHoverDescentRequiresGroundSupportBeforeDisarm)
+{
+    engageAltHold();
+    configured = true;
+    armingFlags = ARMED;
+    testEstimate.isValidZ = true;
+    autopilotConfigMutable()->landingAltitudeM = 12;
+    testAltitudeCm = 1200;
+    altHoldSetEmergencyDescent(true, 70);
+    testEstimate.velocity.z = testClimbRateCmS = -30;
+    runAltHold(10);
+    EXPECT_FALSE(isBelowLandingAltitude());
+    testAltitudeCm = 1199;
+    runAltHold(5);
+    EXPECT_TRUE(isBelowLandingAltitude());
+    EXPECT_LT(holdTargetCm(), testAltitudeCm);
+    EXPECT_TRUE(autopilotThrottleValid());
+    testEstimate.velocity.z = testClimbRateCmS = 0;
+    runAltHold(AP_HOVER_DETECTION_DS * 10);
+    EXPECT_EQ(0, testDisarms);
+    runAltHold(1);
+    EXPECT_EQ(1, testDisarms);
+    altHoldSetEmergencyDescent(false, 0);
+    armingFlags = 0;
+}
+#endif
+
+#if ENABLE_TAILSITTER
+TEST(AutopilotWingTest, WingBankStartsFromLevelAfterVerticalControlLetsGo)
+{
+    engageLoiter(WING_LOITER_RIGHT);
+    setPositionCm(6000, 0);
+    setVelocityCmS(0, 1500);
+    configured = true;
+    runLateral(100);
+    EXPECT_FLOAT_EQ(0, bankDeg());
+    configured = false;
+    runLateral(1);
+    EXPECT_GT(bankDeg(), 0);
+    EXPECT_LT(bankDeg(), 5);
+}
+#endif
