@@ -159,6 +159,7 @@ void flightPlanNavMissionChanged(void);
 // a craft stopping near home has no heading to hold its position with — the
 // caller then degrades to an altitude-only landing.
 bool flightPlanNavStageRescuePlan(void);
+void flightPlanNavCancelStagedRescue(void);
 bool flightPlanNavIsRescuePlanActive(void);
 
 // Altitude-only emergency descent for a switch-invoked rescue that cannot stage
