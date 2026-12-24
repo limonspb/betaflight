@@ -24,6 +24,10 @@
 
 #include "platform.h"
 
+#if ENABLE_EEPROM_GROUP_RECOVERY
+#include <stdio.h>
+#endif
+
 #include "build/build_config.h"
 
 #include "common/crc.h"
@@ -435,11 +439,18 @@ bool loadEEPROM(void)
         if (rec) {
             // config from EEPROM is available, use it to initialize PG. pgLoad will handle version mismatch
             if (!pgLoad(reg, rec->pg, rec->size - offsetof(configRecord_t, pg), rec->version)) {
+#if ENABLE_EEPROM_GROUP_RECOVERY
+                printf("[CONFIG] group %d reset to defaults (stored version %d size %d, this build version %d size %d)\n",
+                       pgN(reg), rec->version, (int)(rec->size - offsetof(configRecord_t, pg)), pgVersion(reg), (int)pgSize(reg));
+#endif
                 success = false;
             }
         } else {
             pgReset(reg);
 
+#if ENABLE_EEPROM_GROUP_RECOVERY
+            printf("[CONFIG] group %d set to defaults (not stored)\n", pgN(reg));
+#endif
             success = false;
         }
         *reg->fnv_hash = fnv_update(FNV_OFFSET_BASIS, reg->address, pgSize(reg));

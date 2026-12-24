@@ -362,6 +362,9 @@ int targetParseArgs(int argc, char * argv[])
     mainThread = pthread_self();
 #ifdef _WIN32
     sitlWinInit();
+#else
+    // A log file or a pipe gets each line at once, also when SITL is killed later
+    setvbuf(stdout, NULL, _IOLBF, 0);
 #endif
 
     for (int i = 1; i < argc; i++) {
