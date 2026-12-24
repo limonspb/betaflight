@@ -50,6 +50,7 @@
 #include "flight/imu.h"
 #include "flight/launch_wing.h"
 #include "flight/mixer.h"
+#include "flight/tailsitter.h"
 
 #include "io/gps.h"
 
@@ -1089,7 +1090,7 @@ static float getTpaFactor(const pidProfile_t *pidProfile, int axis, term_e term)
     }
 }
 
-static float getSterm(int axis, const pidProfile_t *pidProfile, float setpoint)
+STATIC_UNIT_TESTED float getSterm(int axis, const pidProfile_t *pidProfile, float setpoint)
 {
 #ifdef USE_WING
     float sTerm = setpoint / getMaxRcRate(axis) * 1000.0f *
@@ -1108,19 +1109,23 @@ static float getSterm(int axis, const pidProfile_t *pidProfile, float setpoint)
 #endif
 }
 
+#ifdef USE_WING
+static inline void calculateAxisSpa(const pidProfile_t *pidProfile, int axis, float rate)
+{
+    pidRuntime.spa[axis] = 1.0f - smoothStepUpTransition(
+        fabsf(rate), pidProfile->spa_center[axis], pidProfile->spa_width[axis]);
+    DEBUG_SET(DEBUG_SPA, axis, lrintf(pidRuntime.spa[axis] * 1000));  //!< [index:0..2] Setpoint PID Attenuation ({roll|pitch|yaw}) [unit:0.001]
+}
+
+#if !ENABLE_TAILSITTER
 NOINLINE static void calculateSpaValues(const pidProfile_t *pidProfile)
 {
-#ifdef USE_WING
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
-        float currentRate = getSetpointRate(axis);
-        pidRuntime.spa[axis] = 1.0f - smoothStepUpTransition(
-            fabsf(currentRate), pidProfile->spa_center[axis], pidProfile->spa_width[axis]);
-        DEBUG_SET(DEBUG_SPA, axis, lrintf(pidRuntime.spa[axis] * 1000));  //!< [index:0..2] Setpoint PID Attenuation ({roll|pitch|yaw}) [unit:0.001]
+        calculateAxisSpa(pidProfile, axis, getSetpointRate(axis));
     }
-#else
-    UNUSED(pidProfile);
-#endif // USE_WING
 }
+#endif
+#endif
 
 NOINLINE static void applySpa(int axis, const pidProfile_t *pidProfile)
 {
@@ -1162,7 +1167,9 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
     static float previousGyroRateDterm[XYZ_AXIS_COUNT];
     static float previousRawGyroRateDterm[XYZ_AXIS_COUNT];
 
+#if defined(USE_WING) && !ENABLE_TAILSITTER
     calculateSpaValues(pidProfile);
+#endif
 
 #ifdef USE_YAW_SPIN_RECOVERY
     const bool yawSpinActive = gyroYawSpinDetected();
@@ -1357,6 +1364,14 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
 #endif // USE_CHIRP
 
+#if ENABLE_TAILSITTER
+    tailsitterCommand_t tailsitter;
+    tailsitterUpdate(currentTimeUs, pidProfile, pidRuntime.angleGain, &tailsitter);
+    if (tailsitter.weight >= 1.0f) {
+        levelMode = LEVEL_MODE_OFF;  // The virtual frame supplies the ANGLE target.
+    }
+#endif
+
     // ----------PID controller----------
     for (flight_dynamics_index_t axis = FD_ROLL; axis <= FD_YAW; ++axis) {
 
@@ -1368,7 +1383,14 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 #endif // USE_CHIRP
 
         float currentPidSetpoint = getSetpointRate(axis);
-        if (pidRuntime.maxVelocity[axis]) {
+#if ENABLE_TAILSITTER
+        float spaRate = currentPidSetpoint;
+#endif
+        if (pidRuntime.maxVelocity[axis]
+#if ENABLE_TAILSITTER
+            && tailsitter.weight == 0.0f
+#endif
+        ) {
             currentPidSetpoint = accelerationLimit(axis, currentPidSetpoint);
         }
         // Yaw control is GYRO based, direct sticks control is applied to rate PID
@@ -1410,11 +1432,24 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
         }
 #endif
 
-        const float currentPidSetpointBeforeWingAdjust = currentPidSetpoint;
+        float currentPidSetpointBeforeWingAdjust = currentPidSetpoint;
         currentPidSetpoint = wingAdjustSetpoint(currentPidSetpoint, axis);
+#if ENABLE_TAILSITTER
+        if (tailsitter.weight > 0.0f) {
+            const float target = tailsitter.rate.v[axis];
+            const float wingAdjustment = currentPidSetpoint - currentPidSetpointBeforeWingAdjust;
+            currentPidSetpoint += tailsitter.weight * (target - currentPidSetpoint);
+            if (pidRuntime.maxVelocity[axis]) {
+                currentPidSetpoint = accelerationLimit(axis, currentPidSetpoint);
+            }
+            currentPidSetpointBeforeWingAdjust = currentPidSetpoint - (1.0f - tailsitter.weight) * wingAdjustment;
+            spaRate = currentPidSetpoint;
+        }
+        calculateAxisSpa(pidProfile, axis, spaRate);
+#endif
 
 #ifdef USE_ACRO_TRAINER
-        if ((axis != FD_YAW) && pidRuntime.acroTrainerActive && !pidRuntime.inCrashRecoveryMode && !launchControlActive) {
+        if ((axis != FD_YAW) && pidRuntime.acroTrainerActive && !tailsitterUsesHoverFrame() && !pidRuntime.inCrashRecoveryMode && !launchControlActive) {
             currentPidSetpoint = applyAcroTrainer(axis, angleTrim, currentPidSetpoint);
         }
 #endif // USE_ACRO_TRAINER
@@ -1515,6 +1550,11 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
             // the axis is operating as a normal acro axis, so use normal feedforard from rc.c
             pidSetpointDelta = getFeedforward(axis);
         }
+#if ENABLE_TAILSITTER
+        if (tailsitter.weight > 0.0f) {
+            pidSetpointDelta += tailsitter.weight * (tailsitter.feedforward.v[axis] - pidSetpointDelta);
+        }
+#endif
 #endif
         pidRuntime.previousPidSetpoint[axis] = currentPidSetpoint; // this is the value sent to blackbox, and used for D-max setpoint
 
@@ -1632,7 +1672,7 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 #ifdef USE_WING
     // When PASSTHRU_MODE is active - reset all PIDs to zero so the aircraft won't snap out of control
     // because of accumulated PIDs once PASSTHRU_MODE gets disabled.
-    bool isFixedWingAndPassthru = isFixedWing() && FLIGHT_MODE(PASSTHRU_MODE);
+    bool isFixedWingAndPassthru = isFixedWing() && FLIGHT_MODE(PASSTHRU_MODE) && !tailsitterUsesHoverFrame();
 #endif // USE_WING
     // Disable PID control if at zero throttle or if gyro overflow detected
     // This may look very innefficient, but it is done on purpose to always show real CPU usage as in flight

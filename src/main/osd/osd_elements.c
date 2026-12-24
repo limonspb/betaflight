@@ -165,6 +165,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/pos_hold.h"
+#include "flight/tailsitter.h"
 
 #include "io/gps.h"
 #include "io/vtx.h"
@@ -815,7 +816,8 @@ static void osdElementAltitude(osdElementParms_t *element)
 #ifdef USE_ACC
 static void osdElementAngleRollPitch(osdElementParms_t *element)
 {
-    const float angle = ((element->item == OSD_PITCH_ANGLE) ? attitude.values.pitch : attitude.values.roll) / 10.0f;
+    const attitudeEulerAngles_t pilot = imuPilotAttitude();
+    const float angle = ((element->item == OSD_PITCH_ANGLE) ? pilot.values.pitch : pilot.values.roll) / 10.0f;
     osdPrintFloat(element->buff, (element->item == OSD_PITCH_ANGLE) ? SYM_PITCH : SYM_ROLL, fabsf(angle), ((angle < 0) ? "-%02u" : " %02u"), 1, true, SYM_NONE);
 }
 #endif
@@ -836,8 +838,9 @@ static void osdElementArtificialHorizon(osdElementParms_t *element)
     const int maxPitch = osdConfig()->ahMaxPitch * 10;
     const int maxRoll = osdConfig()->ahMaxRoll * 10;
     const int ahSign = osdConfig()->ahInvert ? -1 : 1;
-    const int rollAngle = constrain(attitude.values.roll * ahSign, -maxRoll, maxRoll);
-    int pitchAngle = constrain(attitude.values.pitch * ahSign, -maxPitch, maxPitch);
+    const attitudeEulerAngles_t control = imuPilotAttitude();
+    const int rollAngle = constrain(control.values.roll * ahSign, -maxRoll, maxRoll);
+    int pitchAngle = constrain(control.values.pitch * ahSign, -maxPitch, maxPitch);
     // Convert pitchAngle to y compensation value
     // (maxPitch / 25) divisor matches previous settings of fixed divisor of 8 and fixed max AHI pitch angle of 20.0 degrees
     if (maxPitch > 0) {
@@ -1222,6 +1225,21 @@ static void osdElementFlymode(osdElementParms_t *element)
     } else {
         strcpy(element->buff, "ACRO");
     }
+#if ENABLE_TAILSITTER
+    if (tailsitterConfigured()) {
+        const tailsitterState_e state = tailsitterState();
+        if (!FLIGHT_MODE(FAILSAFE_MODE)) {
+            if (state == TS_RATE_RECOVERY) {
+                strcpy(element->buff, "RATE");
+            } else if (state == TS_ABORTED) {
+                strcpy(element->buff, "ABRT");
+            }
+        }
+        if (state != TS_RATE_RECOVERY && state != TS_ABORTED) {
+            strcat(element->buff, state == TS_HOVER ? "-H" : state == TS_CRUISE ? "-C" : "-T");
+        }
+    }
+#endif
 }
 
 static void osdElementReadyMode(osdElementParms_t *element)

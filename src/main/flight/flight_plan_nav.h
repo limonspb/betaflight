@@ -28,6 +28,11 @@
 
 #include "pg/flight_plan.h"
 
+static inline bool flightPlanActionSupported(uint8_t type)
+{
+    return type < WAYPOINT_TYPE_COUNT && !waypointIsVtol(type);
+}
+
 typedef enum {
     FP_NAV_IDLE = 0,
     FP_NAV_TARGETING,
@@ -44,6 +49,7 @@ typedef enum {
     FP_ABORT_FLYAWAY,       // distance to target grew past the flyaway margin
     FP_ABORT_HEADING,       // no heading to fly on: rescue heading recovery timed out, or an RTL item found none
     FP_ABORT_MAG_FAULT,     // course-over-ground disagreed with heading at speed: parked wings-level
+    FP_ABORT_UNSUPPORTED,   // saved action unavailable in this build or configuration
 } flightPlanAbortReason_e;
 
 void flightPlanNavInit(void);

@@ -35,6 +35,11 @@
 #include "config/feature.h"
 
 #include "fc/rc_controls.h"
+#if ENABLE_TAILSITTER
+#include "fc/runtime_config.h"
+#include "flight/failsafe.h"
+#include "flight/tailsitter.h"
+#endif
 
 #include "io/piniobox.h"
 
@@ -191,6 +196,27 @@ void updateActivatedModes(void)
 
     bitArrayXor(&newMask, sizeof(newMask), &newMask, &andMask);
 
+#if ENABLE_TAILSITTER
+    // Hold only pilot flight switches through stage one. ARM, FAILSAFE and external commands stay live.
+    static boxBitmask_t pilotModes;
+    if (rxAreFlightChannelsValid()) {
+        pilotModes = newMask;
+    } else if (ARMING_FLAG(ARMED) && !failsafeIsActive() && tailsitterActive()) {
+        static const boxId_e flightBoxes[] = {
+            BOXANGLE, BOXHORIZON, BOXMAG, BOXALTHOLD, BOXHEADFREE, BOXCHIRP, BOXPASSTHRU, BOXPOSHOLD,
+            BOXGPSRESCUE, BOXAUTOPILOT, BOX3D, BOXFPVANGLEMIX, BOXACROTRAINER, BOXLAUNCH, BOXTAILSITTERHOVER,
+        };
+        for (unsigned i = 0; i < ARRAYLEN(flightBoxes); ++i) {
+            const boxId_e box = flightBoxes[i];
+            if (bitArrayGet(&pilotModes, box)) {
+                bitArraySet(&newMask, box);
+            } else {
+                bitArrayClr(&newMask, box);
+            }
+        }
+    }
+#endif
+
 #if ENABLE_TELEMETRY_MAVLINK_COMMANDS
     // Force externally-commanded (MAVLink) modes active on top of the RC mask.
     for (unsigned i = 0; i < sizeof(newMask.bits) / sizeof(newMask.bits[0]); i++) {
@@ -199,6 +225,21 @@ void updateActivatedModes(void)
 #endif
 
     rcModeUpdate(&newMask);
+#if ENABLE_TAILSITTER
+    // Wing-frame assists cannot act on a vertical aircraft. Restore the original
+    // switch selection from the receiver as soon as cruise takes over.
+    if (tailsitterUsesHoverFrame()) {
+        if (IS_RC_MODE_ACTIVE(BOXHORIZON)) {
+            bitArraySet(&rcModeActivationMask, BOXANGLE);
+        }
+        bitArrayClr(&rcModeActivationMask, BOXHORIZON);
+        bitArrayClr(&rcModeActivationMask, BOXHEADFREE);
+        bitArrayClr(&rcModeActivationMask, BOXMAG);
+        bitArrayClr(&rcModeActivationMask, BOXPASSTHRU);
+        bitArrayClr(&rcModeActivationMask, BOXACROTRAINER);
+        bitArrayClr(&rcModeActivationMask, BOXFPVANGLEMIX);
+    }
+#endif
 
     airmodeEnabled = featureIsEnabled(FEATURE_AIRMODE) || IS_RC_MODE_ACTIVE(BOXAIRMODE);
 }
@@ -271,9 +312,17 @@ void analyzeModeActivationConditions(void)
 
     activeMacCount = 0;
     activeLinkedMacCount = 0;
+#if ENABLE_TAILSITTER
+    tailsitterSetSwitchAssigned(isModeActivationConditionPresent(BOXTAILSITTERHOVER));
+#endif
 
     for (uint8_t i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         const modeActivationCondition_t *mac = modeActivationConditions(i);
+#if !ENABLE_TAILSITTER
+        if (mac->modeId == BOXTAILSITTERHOVER) {
+            continue;
+        }
+#endif
         if (mac->linkedTo) {
             activeLinkedMacArray[activeLinkedMacCount++] = i;
         } else if (isModeActivationConditionConfigured(mac, &emptyMac)) {
