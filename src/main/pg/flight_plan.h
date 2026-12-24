@@ -45,8 +45,18 @@ typedef enum {
     WAYPOINT_TYPE_YAW_RATE,
     // Positional, after the modifiers so stored values stay put. It flies home, so it has no coordinates.
     WAYPOINT_TYPE_RTL,
+    // Persisted action IDs must be identical in every build.
+    WAYPOINT_TYPE_VTOL_LAND,
+    WAYPOINT_TYPE_TRANSITION_TO_HOVER,
+    WAYPOINT_TYPE_TRANSITION_TO_CRUISE,
+    WAYPOINT_TYPE_VTOL_TAKEOFF,
     WAYPOINT_TYPE_COUNT
 } waypointType_e;
+
+static inline bool waypointIsVtol(uint8_t type)
+{
+    return type >= WAYPOINT_TYPE_VTOL_LAND && type <= WAYPOINT_TYPE_VTOL_TAKEOFF;
+}
 
 typedef enum {
     WAYPOINT_PATTERN_NONE = 0,      // station-keep at the hold point

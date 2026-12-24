@@ -198,6 +198,22 @@ protected:
     }
 };
 
+TEST_F(MavlinkMissionTest, StoredVerticalActionsRequireSupportBeforeDownload)
+{
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 1;
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    for (uint8_t type = 9; type <= 12; ++type) {
+        plan->waypoints[0].type = type;
+        feed(request);
+        EXPECT_EQ(countOfType(MAVLINK_MSG_ID_MISSION_COUNT), 0);
+        const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+        ASSERT_NE(ack, nullptr);
+        EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+    }
+}
+
 TEST_F(MavlinkMissionTest, UploadWritesWaypointsToConfig)
 {
     sendCount(3);
@@ -811,6 +827,22 @@ TEST_F(MavlinkMissionTest, DownloadSendsReturnToLaunchWithoutCoordinates)
     EXPECT_EQ(it.x, 0);
     EXPECT_EQ(it.y, 0);
     EXPECT_EQ(it.z, 0.0f);
+}
+
+TEST_F(MavlinkMissionTest, DownloadRejectsUnknownStoredActionBeforeSendingAnyItems)
+{
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 2;
+    plan->waypoints[0] = makeWaypoint(100, 200, 1200, WAYPOINT_TYPE_TAKEOFF);
+    plan->waypoints[1] = makeWaypoint(300, 400, 0, WAYPOINT_TYPE_COUNT);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    EXPECT_EQ(countOfType(MAVLINK_MSG_ID_MISSION_COUNT), 0);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
 }
 
 TEST_F(MavlinkMissionTest, DownloadGivesTheRadiusTheOrbitIsFlownAt)

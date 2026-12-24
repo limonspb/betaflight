@@ -165,6 +165,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/pos_hold.h"
+#include "flight/tailsitter.h"
 
 #include "io/gps.h"
 #include "io/vtx.h"
@@ -830,7 +831,8 @@ static void osdElementAltitude(osdElementParms_t *element)
 #ifdef USE_ACC
 static void osdElementAngleRollPitch(osdElementParms_t *element)
 {
-    const float angle = ((element->item == OSD_PITCH_ANGLE) ? attitude.values.pitch : attitude.values.roll) / 10.0f;
+    const attitudeEulerAngles_t pilot = imuPilotAttitude();
+    const float angle = ((element->item == OSD_PITCH_ANGLE) ? pilot.values.pitch : pilot.values.roll) / 10.0f;
     osdPrintFloat(element->buff, (element->item == OSD_PITCH_ANGLE) ? SYM_PITCH : SYM_ROLL, fabsf(angle), ((angle < 0) ? "-%02u" : " %02u"), 1, true, SYM_NONE);
 }
 #endif
@@ -851,8 +853,9 @@ static void osdElementArtificialHorizon(osdElementParms_t *element)
     const int maxPitch = osdConfig()->ahMaxPitch * 10;
     const int maxRoll = osdConfig()->ahMaxRoll * 10;
     const int ahSign = osdConfig()->ahInvert ? -1 : 1;
-    const int rollAngle = constrain(attitude.values.roll * ahSign, -maxRoll, maxRoll);
-    int pitchAngle = constrain(attitude.values.pitch * ahSign, -maxPitch, maxPitch);
+    const attitudeEulerAngles_t pilot = imuPilotAttitude();
+    const int rollAngle = constrain(pilot.values.roll * ahSign, -maxRoll, maxRoll);
+    int pitchAngle = constrain(pilot.values.pitch * ahSign, -maxPitch, maxPitch);
     // Convert pitchAngle to y compensation value
     // (maxPitch / 25) divisor matches previous settings of fixed divisor of 8 and fixed max AHI pitch angle of 20.0 degrees
     if (maxPitch > 0) {
@@ -966,7 +969,7 @@ static void osdGenerateCompassBarWithDegrees(const int offset, char *bar)
 
 static void osdElementDecimalCompassBar(osdElementParms_t *element)
 {
-    const int heading = DECIDEGREES_TO_DEGREES(attitude.values.yaw);
+    const int heading = DECIDEGREES_TO_DEGREES(imuPilotAttitude().values.yaw);
     const int offset = osdGetHeadingIntoDiscreteDirections(heading, 16);
 
     // Degree style: display 0/90/180/270 instead of N/E/S/W
@@ -978,7 +981,7 @@ static void osdElementDecimalCompassBar(osdElementParms_t *element)
 
 static void osdElementCompassBar(osdElementParms_t *element)
 {
-    memcpy(element->buff, compassBar + osdGetHeadingIntoDiscreteDirections(DECIDEGREES_TO_DEGREES(attitude.values.yaw), 16), 9);
+    memcpy(element->buff, compassBar + osdGetHeadingIntoDiscreteDirections(DECIDEGREES_TO_DEGREES(imuPilotAttitude().values.yaw), 16), 9);
     element->buff[9] = 0;
 }
 
@@ -1285,6 +1288,21 @@ static void osdElementFlymode(osdElementParms_t *element)
     } else {
         strcpy(element->buff, "ACRO");
     }
+#if ENABLE_TAILSITTER
+    if (tailsitterConfigured()) {
+        const tailsitterState_e state = tailsitterState();
+        if (!FLIGHT_MODE(FAILSAFE_MODE)) {
+            if (state == TS_RATE_RECOVERY) {
+                strcpy(element->buff, "RATE");
+            } else if (state == TS_ABORTED) {
+                strcpy(element->buff, "ABRT");
+            }
+        }
+        if (state != TS_RATE_RECOVERY && state != TS_ABORTED) {
+            strcat(element->buff, state == TS_HOVER ? "-H" : state == TS_CRUISE ? "-C" : "-T");
+        }
+    }
+#endif
 }
 
 static void osdElementReadyMode(osdElementParms_t *element)
@@ -1332,7 +1350,7 @@ static void osdElementGpsHomeDirection(osdElementParms_t *element)
                 direction = lrintf(gpsLapTimerData.dirToPoint * 0.1f); // Convert from centidegree to degree and round to nearest
             }
 #endif
-            element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(direction - attitude.values.yaw));
+            element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(direction - imuPilotAttitude().values.yaw));
         } else {
             element->buff[0] = SYM_OVER_HOME;
         }
@@ -1516,7 +1534,7 @@ static void osdElementWpDirection(osdElementParms_t *element)
         osdPutHyphen(element);
         return;
     }
-    element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(bearingDeci - attitude.values.yaw));
+    element->buff[0] = osdGetDirectionSymbolFromHeading(DECIDEGREES_TO_DEGREES(bearingDeci - imuPilotAttitude().values.yaw));
     element->buff[1] = 0;
 }
 
@@ -1828,7 +1846,7 @@ static void osdElementMotorDiagnostics(osdElementParms_t *element)
 
 static void osdElementNumericalHeading(osdElementParms_t *element)
 {
-    const int heading = DECIDEGREES_TO_DEGREES(attitude.values.yaw);
+    const int heading = DECIDEGREES_TO_DEGREES(imuPilotAttitude().values.yaw);
     tfp_sprintf(element->buff, "%c%03d", osdGetDirectionSymbolFromHeading(heading), heading);
 }
 

@@ -95,5 +95,14 @@ void imuSetHasNewData(uint32_t dt);
 
 bool imuQuaternionHeadfreeOffsetSet(void);
 void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v);
+#if ENABLE_TAILSITTER
+bool imuAttitudeIsFresh(timeUs_t now);
+attitudeEulerAngles_t imuPilotAttitude(void);
+#else
+static inline attitudeEulerAngles_t imuPilotAttitude(void)
+{
+    return attitude;
+}
+#endif
 bool isUpright(void);
 bool imuIsHeadingValid(void);
