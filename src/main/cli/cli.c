@@ -2664,7 +2664,8 @@ RAM_CODE static void cliServoMix(const char *cmdName, char *cmdline)
 
 static const char * const waypointTypeNames[] = {
     "FLYOVER", "FLYBY", "HOLD", "LAND", "TAKEOFF",
-    "ALT_CHANGE", "DELAY", "YAW_RATE", "RTL"
+    "ALT_CHANGE", "DELAY", "YAW_RATE", "RTL",
+    "VTOL_LAND", "TRANSITION_TO_HOVER", "TRANSITION_TO_CRUISE", "VTOL_TAKEOFF",
 };
 STATIC_ASSERT(WAYPOINT_TYPE_COUNT == ARRAYLEN(waypointTypeNames), waypointTypeNames_array_length_mismatch);
 
@@ -3006,7 +3007,7 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
 
         if (state == FP_NAV_ABORTED) {
             static const char * const abortNames[] = {
-                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT",
+                "NONE", "GPS LOST", "STALLED", "FLYAWAY", "HEADING", "MAG FAULT", "UNSUPPORTED WAYPOINT",
             };
             const flightPlanAbortReason_e reason = flightPlanNavGetAbortReason();
             cliPrintLinef("  abort reason: %s", (reason < ARRAYLEN(abortNames)) ? abortNames[reason] : "UNKNOWN");
@@ -3152,7 +3153,7 @@ RAM_CODE static void cliWaypoint(const char *cmdName, char *cmdline)
             break;
         }
     }
-    if (!typeFound) {
+    if (!typeFound || !flightPlanActionSupported(type)) {
         cliPrintErrorLinef(cmdName, "INVALID TYPE. USE: FLYOVER, FLYBY, HOLD, LAND, TAKEOFF, ALT_CHANGE, DELAY, YAW_RATE, RTL");
         return;
     }
@@ -6566,7 +6567,7 @@ RAM_CODE static void cliStatus(const char *cmdName, char *cmdline)
     cliPrint("Arming disable flags:");
     armingDisableFlags_e flags = getArmingDisableFlags();
     while (flags) {
-        const armingDisableFlags_e flag = 1 << (ffs(flags) - 1);
+        const armingDisableFlags_e flag = firstArmingDisableFlag(flags);
         flags &= ~flag;
         cliPrintf(" %s", getArmingDisableFlagName(flag));
     }
@@ -7137,7 +7138,7 @@ RAM_CODE static void cliEnv(const char *cmdName, char *cmdline)
         armingDisableFlags_e flags = getArmingDisableFlags();
         bool first = true;
         while (flags) {
-            const armingDisableFlags_e flag = 1 << (ffs(flags) - 1);
+            const armingDisableFlags_e flag = firstArmingDisableFlag(flags);
             flags &= ~flag;
             if (!first) {
                 cliPrint(" ");
