@@ -226,6 +226,9 @@ typedef enum {
     DEBUG_UART_BIDIR,
     DEBUG_PB04,
     DEBUG_MSP_DISPLAYPORT,
+#if ENABLE_TAILSITTER
+    DEBUG_TAILSITTER,
+#endif
     DEBUG_COUNT
 } debugType_e;
 

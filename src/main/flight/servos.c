@@ -47,6 +47,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/servos.h"
+#include "flight/tailsitter.h"
 
 #include "io/gimbal.h"
 
@@ -449,7 +450,7 @@ void servoMixer(void)
     int16_t input[INPUT_SOURCE_COUNT]; // Range [-500:+500]
     static int16_t currentOutput[MAX_SERVO_RULES];
 
-    if (FLIGHT_MODE(PASSTHRU_MODE)) {
+    if (FLIGHT_MODE(PASSTHRU_MODE) && !tailsitterUsesHoverFrame()) {
         // Direct passthru from RX
         input[INPUT_STABILIZED_ROLL] = lrintf(rcCommand[ROLL] * SERVO_MIXER_INPUT_RANGE);
         input[INPUT_STABILIZED_PITCH] = lrintf(rcCommand[PITCH] * SERVO_MIXER_INPUT_RANGE);

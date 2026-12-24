@@ -560,11 +560,12 @@ static bool sendMissionItem(uint8_t partnerSys, uint8_t partnerComp, uint16_t se
         lat = 0; lon = 0; zM = 0.0f;
         break;
     case WAYPOINT_TYPE_FLYOVER:
-    default:
         // Pass radius 0: pass through the waypoint.
         command = MAV_CMD_NAV_WAYPOINT;
         param1 = wp->duration * 0.1f;
         break;
+    default:
+        return false;
     }
 
     // The item MISSION_CURRENT reports: at a CLI yaw rate, the item that it leads to.
@@ -863,11 +864,25 @@ static void missionStoreChanged(void)
     }
 }
 
+static bool missionWaypointsSupported(const waypoint_t *waypoints, uint16_t count)
+{
+    for (uint16_t i = 0; i < count; i++) {
+        if (!flightPlanActionSupported(waypoints[i].type)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void handleRequestList(const mavlink_message_t *msg, uint8_t missionType)
 {
-    const uint16_t count = (missionType == MAV_MISSION_TYPE_FENCE)
-        ? fenceStore.count
-        : missionItemCount(flightPlanConfig());
+    const flightPlanConfig_t *plan = flightPlanConfig();
+    if (missionType == MAV_MISSION_TYPE_MISSION
+        && (plan->waypointCount > MAX_WAYPOINTS || !missionWaypointsSupported(plan->waypoints, plan->waypointCount))) {
+        sendAck(msg->sysid, msg->compid, missionType, MAV_MISSION_UNSUPPORTED);
+        return;
+    }
+    const uint16_t count = (missionType == MAV_MISSION_TYPE_FENCE) ? fenceStore.count : missionItemCount(plan);
     m.partnerSys = msg->sysid;
     m.partnerComp = msg->compid;
     m.missionType = missionType;

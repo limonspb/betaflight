@@ -74,7 +74,7 @@ autopilot_wing_unittest_DEFINES := \
 		USE_GPS_RESCUE= \
 		USE_ACC=
 
-arming_prevention_unittest_SRC := \
+arming_prevention_unittest_SRC = \
 		$(USER_DIR)/common/bitarray.c \
 		$(USER_DIR)/common/filter.c \
 		$(USER_DIR)/common/vector.c \
@@ -83,10 +83,11 @@ arming_prevention_unittest_SRC := \
 		$(USER_DIR)/fc/rc_controls.c \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/fc/runtime_config.c \
-		$(USER_DIR)/flight/autopilot_multirotor.c \
+		$(if $(filter tailsitter,$1),,$(USER_DIR)/flight/autopilot_multirotor.c) \
 		$(USER_DIR)/flight/gps_rescue_multirotor.c
 
-arming_prevention_unittest_DEFINES := \
+arming_prevention_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),USE_WING= ENABLE_TAILSITTER=1) \
             USE_GPS_RESCUE=
 
 atomic_unittest_SRC := \
@@ -567,7 +568,16 @@ else
 msp_reboot_unittest_LDFLAGS := -Wl,--gc-sections
 endif
 
-osd_unittest_SRC := \
+# Exercise the real attitude projection without linking the full sensor stack.
+osd_unittest.tailsitter_C_FLAGS := -ffunction-sections -fdata-sections
+ifeq ($(OSFAMILY), macosx)
+osd_unittest.tailsitter_LDFLAGS := -Wl,-dead_strip
+else
+osd_unittest.tailsitter_LDFLAGS := -Wl,--gc-sections
+endif
+
+osd_unittest_SRC = \
+		$(if $(filter tailsitter,$1),$(USER_DIR)/flight/tailsitter_heading.c) \
 		$(USER_DIR)/osd/osd.c \
 		$(USER_DIR)/osd/osd_elements.c \
 		$(USER_DIR)/osd/osd_warnings.c \
@@ -580,7 +590,8 @@ osd_unittest_SRC := \
 		$(USER_DIR)/drivers/display.c \
 		$(USER_DIR)/fc/runtime_config.c
 
-osd_unittest_DEFINES := \
+osd_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
 		USE_BLACKBOX= \
 		USE_OSD= \
 		USE_GPS= \
@@ -1164,6 +1175,40 @@ launch_wing_unittest_DEFINES := \
 		USE_ACC= \
 		ENABLE_RESCUE_PLAN=1
 
+tailsitter_rc_unittest_SRC := $(rc_unittest_SRC) \
+		$(USER_DIR)/rx/rx.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/flight/tailsitter.c \
+		$(USER_DIR)/flight/pid.c \
+		$(USER_DIR)/pg/tailsitter.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_rc_unittest_DEFINES := $(rc_unittest_DEFINES) ENABLE_TELEMETRY_MAVLINK_COMMANDS=1 USE_WING= ENABLE_TAILSITTER=1 USE_ACC= USE_ADVANCED_TPA= USE_LAUNCH_WING=
+tailsitter_rc_unittest_C_FLAGS := -ffunction-sections -fdata-sections
+ifeq ($(OSFAMILY), macosx)
+tailsitter_rc_unittest_LDFLAGS := -Wl,-dead_strip
+else
+tailsitter_rc_unittest_LDFLAGS := -Wl,--gc-sections
+endif
+
+tailsitter_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter_heading.c \
+		$(USER_DIR)/flight/tailsitter.c \
+		$(USER_DIR)/pg/tailsitter.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_unittest_DEFINES := \
+		USE_WING= \
+		ENABLE_TAILSITTER=1 \
+		ENABLE_RESCUE_PLAN=0 \
+		USE_FEEDFORWARD= \
+		USE_ACC=
+
 position_estimator_unittest_SRC := \
 		$(USER_DIR)/flight/position_estimator.c \
 		$(USER_DIR)/flight/position_filter.c \
@@ -1561,7 +1606,9 @@ TEST_SRCS = $(sort $(wildcard $(TEST_DIR)/*.cc))
 TEST_BASENAMES = $(TEST_SRCS:$(TEST_DIR)/%.cc=%)
 
 TESTS = $(TEST_BASENAMES)
+TESTS += arming_prevention_unittest.tailsitter
 TESTS += $(addprefix accgyro_spi_lsm6dsv16x_unittest.,16x 32x 320x)
+TESTS += osd_unittest.tailsitter
 TESTS += $(addprefix um32_uart_bidir_unittest.,nopulldown no_board_bias no_board_bias_nopulldown)
 
 # All Google Test headers.  Usually you shouldn't change this
