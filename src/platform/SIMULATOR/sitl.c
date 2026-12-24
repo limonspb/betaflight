@@ -277,6 +277,86 @@ int sitlPortOffset = 0; // INSTANCE_PORT_STRIDE * --instance, also used by seria
 #define INSTANCE_PORT_STRIDE 10    // per-instance port shift, wider than either block (8 TCP, 4 UDP)
 #define INSTANCE_MAX         99
 
+#ifdef SITL_REPLAY_WALLCLOCK
+// Test only: --replay-clock makes a real-time run repeatable. The test script
+// grants wall time (uint64 ns) on UDP port base+8. Only the main thread moves the clock: a sleep by its length, a
+// cycle counter read by 1 us; at the grant it says "reached" to base+9 and waits for the next grant. The FDM and
+// RC threads say when they are done with a packet (udplink.c), and the script sends the next event only then.
+#define SITL_REPLAY_SPIN_READS 10000000
+static bool replayOn;
+static pthread_t replayMainThread;
+static uint64_t replayWallNs;   // atomic, the main thread writes it
+static uint64_t replayGrantNs;  // main thread
+static uint32_t replayReads;    // main thread: clock reads since the clock last moved
+static udpLink_t replayCtlLink, replayAckLink;
+static pthread_mutex_t replayAckLock = PTHREAD_MUTEX_INITIALIZER;
+
+static void replayInit(void)
+{
+    replayMainThread = pthread_self();
+    if (udpInit(&replayCtlLink, sitlBindAddress, 9008 + sitlPortOffset, true) != 0 || udpInit(&replayAckLink, "127.0.0.1", 9009 + sitlPortOffset, false) != 0) {
+        fprintf(stderr, "[SITL] replay: no sockets\n");
+        exit(1);
+    }
+    printf("[SITL] replay: wall clock from UDP port %d\n", 9008 + sitlPortOffset);
+}
+
+static void replaySendAck(uint32_t kind, uint64_t value)
+{
+    const uint64_t msg[2] = { kind, value };
+    pthread_mutex_lock(&replayAckLock);
+    udpSend(&replayAckLink, msg, sizeof(msg));
+    pthread_mutex_unlock(&replayAckLock);
+}
+
+void sitlReplayPacketDone(int port)
+{
+    if (replayOn) {
+        replaySendAck(2, (uint64_t)port);
+    }
+}
+
+static bool replayIsMain(void)
+{
+    return replayOn && pthread_equal(pthread_self(), replayMainThread);
+}
+
+// The main thread: the wall clock moves ns, waiting at each grant for the next one
+static void replayAdvance(uint64_t ns)
+{
+    const uint64_t targetNs = __atomic_load_n(&replayWallNs, __ATOMIC_RELAXED) + ns;
+    replayReads = 0;
+    while (targetNs > replayGrantNs) {
+        __atomic_store_n(&replayWallNs, replayGrantNs, __ATOMIC_RELEASE);
+        replaySendAck(1, replayGrantNs);
+        uint64_t grant = 0;
+        int n = -1;
+        while (n != (int)sizeof(grant)) {
+            fd_set fds;
+            struct timeval tv = { 1, 0 };
+            FD_ZERO(&fds);
+            FD_SET(replayCtlLink.fd, &fds);
+            if (select(replayCtlLink.fd + 1, &fds, NULL, NULL, &tv) == 1) {
+                n = recvfrom(replayCtlLink.fd, (char *)&grant, sizeof(grant), 0, NULL, NULL);
+            }
+        }
+        if (grant > replayGrantNs) {
+            replayGrantNs = grant;
+        }
+    }
+    __atomic_store_n(&replayWallNs, targetNs, __ATOMIC_RELEASE);
+}
+
+static uint64_t replayNowNs(void)
+{
+    // A loop on the main thread waiting for the wall clock: say so and move it
+    if (replayIsMain() && ++replayReads > SITL_REPLAY_SPIN_READS) {
+        printf("[SITL] replay: the main thread waits for the wall clock, moving it 1 us\n");
+        replayAdvance(1000);
+    }
+    return __atomic_load_n(&replayWallNs, __ATOMIC_ACQUIRE);
+}
+#endif
 
 int targetParseArgs(int argc, char * argv[])
 {
@@ -298,6 +378,9 @@ int targetParseArgs(int argc, char * argv[])
             printf("  --instance <n>     Add %d * n to all UDP and TCP ports, to run multiple instances\n", INSTANCE_PORT_STRIDE);
             printf("  --gpx              Write GPS track to sitl_track.gpx\n");
             printf("  --lockstep         The clock moves only with the FDM timestamps, one reply per FDM packet\n");
+#ifdef SITL_REPLAY_WALLCLOCK
+            printf("  --replay-clock     Use wall time from the UDP test driver (test builds only)\n");
+#endif
             printf("  --help, -h         Show this help message\n");
             exit(0);
 #ifdef CONFIG_IN_FILE
@@ -323,6 +406,10 @@ int targetParseArgs(int argc, char * argv[])
             gpxEnabled = true;
         } else if (strcmp(argv[i], "--lockstep") == 0) {
             lockstep = true;
+#ifdef SITL_REPLAY_WALLCLOCK
+        } else if (strcmp(argv[i], "--replay-clock") == 0) {
+            replayOn = true;
+#endif
         } else {
             fprintf(stderr, "[SITL] Unknown argument: %s (use --help for usage)\n", argv[i]);
             exit(1);
@@ -341,6 +428,15 @@ int targetParseArgs(int argc, char * argv[])
     }
 #endif
 
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        if (lockstep) {
+            fprintf(stderr, "[SITL] --replay-clock and --lockstep require different clocks\n");
+            exit(1);
+        }
+        replayInit();
+    }
+#endif
     printf("[SITL] The SITL will output to IP %s:%d (Gazebo) and %s:%d (RealFlightBridge)\n",
            simulator_ip, PORT_PWM, simulator_ip, PORT_PWM_RAW);
     if (lockstep) {
@@ -923,6 +1019,11 @@ void indicateFailure(failureMode_e mode, int repeatCount)
 // Thanks ArduPilot
 uint64_t nanos64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs();
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (ts.tv_sec*1e9 + ts.tv_nsec) - (start_time.tv_sec*1e9 + start_time.tv_nsec);
@@ -930,6 +1031,11 @@ uint64_t nanos64_real(void)
 
 uint64_t micros64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs() / 1000;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return 1.0e6*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
@@ -937,6 +1043,11 @@ uint64_t micros64_real(void)
 
 uint64_t millis64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs() / (1000 * 1000);
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return 1.0e3*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
@@ -1218,11 +1329,22 @@ uint32_t clockMicrosToCycles(uint32_t micros)
 
 uint32_t getCycleCounter(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(1000);  // the scheduler polls it for the gyro task's start
+    }
+#endif
     return (uint32_t) (micros64() & 0xFFFFFFFF);
 }
 
 static void microsleep(uint32_t usec)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(usec * 1000ULL);
+        return;
+    }
+#endif
 #ifdef _WIN32
     sitlWinSleepUs(usec);
 #else
@@ -1257,6 +1379,12 @@ void delayMicroseconds_real(uint32_t us)
         lockstepMainStep();
         return;
     }
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(us * 1000ULL);
+        return;
+    }
+#endif
 #ifdef _WIN32
     sitlWinLoopDelayUs(us);
 #else
