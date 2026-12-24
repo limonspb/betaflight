@@ -78,3 +78,21 @@ For QGroundControl, run `set telemetry_1_uart = UART2` and `set telemetry_1_prot
 SITL saves settings to `eeprom.bin` in the working directory. Use a separate directory per instance.
 Back up the file before changing builds. SITL keeps compatible groups and rewrites the file with defaults for missing or incompatible groups.
 A corrupt file, a different EEPROM version or a different board identifier resets the full configuration.
+
+### OSD
+Build with `OPTIONS=ENABLE_SITL_OSD=1` to send the OSD over MSP DisplayPort. Example for UART2 (`tcp://127.0.0.1:5762`):
+```
+serial 1 1 115200 57600 0 115200
+feature OSD
+set osd_displayport_device = MSP
+set osd_uart = UART2
+set vcd_video_system = HD
+save
+```
+
+### Turtle mode
+SITL emulates a DShot ESC that obeys the spin direction commands. PWM stays the default; to use turtle mode:
+```
+set motor_pwm_protocol = DSHOT600
+save
+```

@@ -539,6 +539,7 @@ osd_unittest_SRC = \
 
 osd_unittest_DEFINES = \
 		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
+		USE_BLACKBOX= \
 		USE_OSD= \
 		USE_GPS= \
 		USE_RTC_TIME= \
@@ -765,6 +766,12 @@ sitl_attitude_unittest_SRC := \
 		$(TEST_DIR)/sitl_attitude_unittest_c.c
 
 sitl_attitude_unittest_INCLUDE_DIRS := \
+		$(ROOT)/src/platform/SIMULATOR
+
+sitl_dshot_unittest_SRC := \
+		$(TEST_DIR)/sitl_dshot_unittest_c.c
+
+sitl_dshot_unittest_INCLUDE_DIRS := \
 		$(ROOT)/src/platform/SIMULATOR
 
 sitl_gyro_unittest_SRC := \
