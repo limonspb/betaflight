@@ -455,7 +455,7 @@ static void prepareFrame(void)
     if (positionValid) {
         GPS_distance2d(&GPS_home_llh, &gpsSol.llh, &craft);
     }
-    const int headingDeg = wrapDeg360(DECIDEGREES_TO_DEGREES((int32_t)attitude.values.yaw));
+    const int headingDeg = wrapDeg360(DECIDEGREES_TO_DEGREES((int32_t)imuPilotAttitude().values.yaw));
 
     // orientation: heading-up turns the map with the aircraft's nose, so home
     // sits at the top of the map exactly when the craft faces home

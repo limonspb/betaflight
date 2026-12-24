@@ -171,6 +171,8 @@
 #define PG_AUTOPILOT_WING           571
 #define PG_MAVLINK_GCS_CONFIG       572
 
+#define PG_TAILSITTER_CONFIG        573
+
 // TODO TBC
 #define PG_DISPLAY_PORT_FBOSD_CONFIG 566
 

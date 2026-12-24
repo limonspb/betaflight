@@ -105,7 +105,8 @@ static const box_t boxes[CHECKBOX_ITEM_COUNT] = {
     { .boxId = BOXCHIRP, .boxName = "CHIRP", .permanentId = 55},
     { .boxId = BOXAUTOPILOT, .boxName = "AUTOPILOT", .permanentId = 56},
     { .boxId = BOXWPCAPTURE, .boxName = "WP CAPTURE", .permanentId = 57},
-    { .boxId = BOXLAUNCH, .boxName = "LAUNCH", .permanentId = 58}
+    { .boxId = BOXLAUNCH, .boxName = "LAUNCH", .permanentId = 58},
+    { .boxId = BOXTAILSITTERHOVER, .boxName = "TAILSITTER", .permanentId = 59 },
 };
 
 // mask of enabled IDs, calculated on startup based on enabled features. boxId_e is used as bit index
@@ -223,6 +224,12 @@ void initActiveBoxIds(void)
             }
         }
     }
+
+#if ENABLE_TAILSITTER
+    if (isFixedWing()) {
+        BME(BOXTAILSITTERHOVER);
+    }
+#endif
 
     if (sensors(SENSOR_ACC)) {
         BME(BOXANGLE);

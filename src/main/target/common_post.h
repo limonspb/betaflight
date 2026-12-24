@@ -753,6 +753,11 @@
 #undef USE_SIGNATURE
 #endif
 
+#if !defined(ENABLE_TAILSITTER) || !defined(USE_WING) || !defined(USE_ACC)
+#undef ENABLE_TAILSITTER
+#define ENABLE_TAILSITTER 0
+#endif
+
 #if !defined(USE_ACC)
 #undef USE_GPS_RESCUE
 #undef USE_ACRO_TRAINER

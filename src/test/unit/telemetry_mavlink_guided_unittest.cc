@@ -40,6 +40,7 @@ extern "C" {
     static bool guidedAccepted;
     static int cancelCalls;
     static int leaveCalls;
+    static bool leaveResult;
     static int resumeCalls;
     static bool resumeResult;
     static int startIndex;
@@ -62,7 +63,7 @@ extern "C" {
         return true;
     }
     void flightPlanNavCancelGuided(void) { cancelCalls++; }
-    void flightPlanNavLeaveGuided(void) { leaveCalls++; }
+    bool flightPlanNavLeaveGuided(void) { leaveCalls++; return leaveResult; }
     bool flightPlanNavResumeMission(void)
     {
         resumeCalls++;
@@ -112,6 +113,7 @@ extern "C" {
 
 static void resetFlightPlanMocks(void)
 {
+    leaveResult = true;
     navActive = false;
     navState = FP_NAV_IDLE;
     navGuided = false;
@@ -261,6 +263,22 @@ TEST_F(MavlinkGuidedTest, AutopilotModeHandsAGuidedPlanBackToTheMission)
     EXPECT_EQ(ackResultFor(MAV_CMD_NAV_RETURN_TO_LAUNCH), MAV_RESULT_ACCEPTED);
     EXPECT_EQ(leaveCalls, 1);
     EXPECT_EQ(cancelCalls, 3);
+}
+
+TEST_F(MavlinkGuidedTest, RejectedMissionHandoffPreservesOverridesAndFailsafe)
+{
+    setMode(MODE_POS_HOLD);
+    const uint32_t before = overrideMask;
+    ASSERT_NE(before, 0u);
+    leaveResult = false;
+    failsafeActive = true;
+    lockGcs();
+    setMode(MODE_AUTOPILOT);
+    EXPECT_EQ(lastAck().result, MAV_RESULT_DENIED);
+    EXPECT_EQ(ackResultFor(MAV_CMD_DO_SET_STANDARD_MODE, MAV_STANDARD_MODE_MISSION), MAV_RESULT_DENIED);
+    EXPECT_EQ(leaveCalls, 2);
+    EXPECT_EQ(overrideMask, before);
+    EXPECT_EQ(recoveryRequests, 0);
 }
 
 TEST_F(MavlinkGuidedTest, HeartbeatReportsGuidedTakeoffAndLand)

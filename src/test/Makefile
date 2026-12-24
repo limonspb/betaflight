@@ -1080,6 +1080,40 @@ launch_wing_unittest_DEFINES := \
 		USE_ACC= \
 		ENABLE_RESCUE_PLAN=1
 
+tailsitter_rc_unittest_SRC := $(rc_unittest_SRC) \
+		$(USER_DIR)/rx/rx.c \
+		$(USER_DIR)/fc/rc_modes.c \
+		$(USER_DIR)/common/bitarray.c \
+		$(USER_DIR)/flight/tailsitter.c \
+		$(USER_DIR)/flight/pid.c \
+		$(USER_DIR)/pg/tailsitter.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_rc_unittest_DEFINES := $(rc_unittest_DEFINES) ENABLE_TELEMETRY_MAVLINK_COMMANDS=1 USE_WING= ENABLE_TAILSITTER=1 USE_ACC= USE_ADVANCED_TPA=
+tailsitter_rc_unittest_C_FLAGS := -ffunction-sections -fdata-sections
+ifeq ($(OSFAMILY), macosx)
+tailsitter_rc_unittest_LDFLAGS := -Wl,-dead_strip
+else
+tailsitter_rc_unittest_LDFLAGS := -Wl,--gc-sections
+endif
+
+tailsitter_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter.c \
+		$(USER_DIR)/pg/tailsitter.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_unittest_DEFINES := \
+		USE_WING= \
+		ENABLE_TAILSITTER=1 \
+		ENABLE_RESCUE_PLAN=0 \
+		USE_FEEDFORWARD= \
+		USE_PITOT= \
+		USE_ACC=
+
 position_estimator_unittest_SRC := \
 		$(USER_DIR)/flight/position_estimator.c \
 		$(USER_DIR)/flight/position_filter.c \

@@ -80,6 +80,7 @@
 #include "pg/rx.h"
 #include "pg/rx_spi.h"
 #include "pg/sdcard.h"
+#include "pg/tailsitter.h"
 #include "pg/vtx_table.h"
 #if ENABLE_FLIGHT_PLAN
 #include "pg/flight_plan.h"
@@ -216,6 +217,13 @@ static void validateAndFixRatesSettings(void)
 
 static void validateAndFixConfig(void)
 {
+    if (systemConfig()->debug_mode >= DEBUG_COUNT) {
+        systemConfigMutable()->debug_mode = DEBUG_NONE;
+    }
+
+#if ENABLE_TAILSITTER
+    validateTailsitterConfig();
+#endif
 #if !defined(USE_QUAD_MIXER_ONLY)
     // Reset unsupported mixer mode to default.
     // This check will be gone when motor/servo mixers are loaded dynamically

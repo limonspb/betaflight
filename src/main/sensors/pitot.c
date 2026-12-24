@@ -73,6 +73,9 @@ static bool virtualReady = false;
 #endif // ENABLE_VIRTUAL_PITOT
 static pitotSensor_e activeSource = PITOT_NONE;
 static timeUs_t lastValidSampleUs = 0;
+#if ENABLE_TAILSITTER && ENABLE_DRONECAN
+static timeUs_t lastDronecanSampleUs;
+#endif
 
 PG_REGISTER_WITH_RESET_FN(pitotConfig_t, pitotConfig, PG_PITOT_CONFIG, 0);
 
@@ -152,7 +155,13 @@ static bool readDronecan(float *diffPressurePa, float *temperatureK)
     // cmpTimeUs is signed: reject negative (overflowed) and stale ages so a very
     // old frame is not mistaken for fresh.
     const timeDelta_t ageUs = cmpTimeUs(micros(), sampleUs);
-    return ageUs >= 0 && ageUs < PITOT_DRONECAN_STALE_US;
+    if (ageUs < 0 || ageUs >= PITOT_DRONECAN_STALE_US) {
+        return false;
+    }
+#if ENABLE_TAILSITTER
+    lastDronecanSampleUs = sampleUs;
+#endif
+    return true;
 #else
     UNUSED(diffPressurePa);
     UNUSED(temperatureK);
@@ -193,6 +202,20 @@ void pitotStartCalibration(void)
         sourceCalibrated[activeSource] = false;
     }
 }
+
+#if ENABLE_TAILSITTER
+bool pitotIsFresh(void)
+{
+    timeUs_t sampleUs = lastValidSampleUs;
+#if ENABLE_DRONECAN
+    if (activeSource == PITOT_DRONECAN) {
+        sampleUs = lastDronecanSampleUs;
+    }
+#endif
+    const timeDelta_t age = cmpTimeUs(micros(), sampleUs);
+    return activeSource != PITOT_NONE && age >= 0 && age <= 2 * TASK_PERIOD_HZ(TASK_PITOT_RATE_HZ);
+}
+#endif
 
 bool pitotIsCalibrated(void)
 {
