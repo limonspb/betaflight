@@ -267,7 +267,11 @@ static void gpxTrackClose(void)
     }
 }
 
+#ifdef SITL_LOCALHOST_ONLY
+const char *sitlBindAddress = "127.0.0.1"; // This build starts as if given --localhost-only.
+#else
 const char *sitlBindAddress = NULL; // NULL listens on all interfaces.
+#endif
 int sitlPortOffset = 0; // INSTANCE_PORT_STRIDE * --instance, also used by serial_tcp.c
 #define PORT_PWM_RAW    (9001 + sitlPortOffset)    // Out
 #define PORT_PWM        (9002 + sitlPortOffset)    // Out
