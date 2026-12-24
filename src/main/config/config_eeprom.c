@@ -503,6 +503,14 @@ static bool writeSettingsToEEPROM(void)
         }
     }
 
+#if ENABLE_EEPROM_GROUP_RECOVERY
+    // loadEEPROM hashes the defaults too. The stored groups can still need repair.
+    if (!dirtyConfig) {
+        uint16_t detail;
+        dirtyConfig = diagnoseEEPROM(&detail) != CONFIG_RESET_NONE;
+    }
+#endif
+
     // Only write the config if it has changed
     if (dirtyConfig) {
         config_streamer_t streamer;

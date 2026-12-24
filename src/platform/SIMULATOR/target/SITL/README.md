@@ -58,5 +58,6 @@ Use `--localhost-only` to bind these listeners to `127.0.0.1` on Linux or Window
 
 For QGroundControl, run `set telemetry_1_uart = UART2` and `set telemetry_1_protocol = MAVLINK` in the CLI, save, restart SITL (`save` exits it), then add a TCP link to `127.0.0.1:5762` in QGroundControl.
 
-`eeprom.bin`, size 8192 Byte, is for config saving.
-size can be changed in `src/platform/SITL/link/SITL.ld` >> `__FLASH_CONFIG_Size`
+SITL saves settings to `eeprom.bin` in the working directory. Use a separate directory per instance.
+Back up the file before changing builds. SITL keeps compatible groups and rewrites the file with defaults for missing or incompatible groups.
+A corrupt file, a different EEPROM version or a different board identifier resets the full configuration.
