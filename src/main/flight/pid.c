@@ -366,6 +366,18 @@ static float calcWingAcceleration(float throttle, float gravityShare)
     return thrust - drag + gravity;
 }
 
+static void updateWingSpeed(float acceleration)
+{
+    tpaSpeedParams_t *tpa = &pidRuntime.tpaSpeed;
+
+    tpa->speed += acceleration * pidRuntime.dT;
+    tpa->acceleration = acceleration;
+    if (tpa->speed <= 0.0f) {
+        tpa->speed = 0.0f;
+        tpa->acceleration = 0.0f;
+    }
+}
+
 // The BASIC model with gravity taken along the motion instead of along the nose. Where the aircraft moves
 // comes from the accelerometer: lift is proportional to airspeed times vertical flow, and side force to
 // airspeed times sideways flow.
@@ -380,7 +392,7 @@ static void updateWingSpeed3d(float throttle)
     if (tpa->speed > 0.0f) {
         gravityShare = -(rMat.m[NWU_U][X] * velocityForward + rMat.m[NWU_U][Y] * tpa->velocityLeft + rMat.m[NWU_U][Z] * tpa->velocityUp) / tpa->speed;
     }
-    tpa->speed = fmaxf(tpa->speed + calcWingAcceleration(throttle, gravityShare) * pidRuntime.dT, 0.0f);
+    updateWingSpeed(calcWingAcceleration(throttle, gravityShare));
 
     if (!sensors(SENSOR_ACC)) {
         return;
@@ -419,10 +431,7 @@ static float calcWingTpaArgument(void)
             // If ABS(roll) ~ 90 degrees - flying sideways, no pitchOffset is applied.
             const float correctedPitchAnge = pitchRadians + cos_approx(pitchRadians) * cos_approx(rollRadians) * pidRuntime.tpaSpeed.pitchOffset;
 
-            const float a = calcWingAcceleration(t, sin_approx(correctedPitchAnge));
-
-            pidRuntime.tpaSpeed.speed += a * pidRuntime.dT;
-            pidRuntime.tpaSpeed.speed = MAX(0.0f, pidRuntime.tpaSpeed.speed);
+            updateWingSpeed(calcWingAcceleration(t, sin_approx(correctedPitchAnge)));
         }
         tpaArgument = constrainf(pidRuntime.tpaSpeed.speed / pidRuntime.tpaSpeed.maxSpeed, 0.0f, 1.0f);
     } else if (pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_PITOT) {
@@ -1872,6 +1881,7 @@ void pidSetItermReset(bool enabled)
 void pidResetTpaSpeed(void)
 {
     pidRuntime.tpaSpeed.speed = 0.0f;
+    pidRuntime.tpaSpeed.acceleration = 0.0f;
     pidRuntime.tpaSpeed.velocityLeft = 0.0f;
     pidRuntime.tpaSpeed.velocityUp = 0.0f;
 }
@@ -1879,6 +1889,12 @@ void pidResetTpaSpeed(void)
 float pidGetWingTpaSpeed(void)
 {
     return pidRuntime.tpaSpeed.speed;
+}
+
+// How fast the TPA model's speed is changing, m/s^2. Stays 0 with a pitot, which has no model.
+float pidGetWingTpaAcceleration(void)
+{
+    return pidRuntime.tpaSpeed.acceleration;
 }
 
 // The speed the TPA model settles at in level flight on a throttle, where its thrust less its

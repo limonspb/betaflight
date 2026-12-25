@@ -36,10 +36,12 @@
 
 #include "drivers/time.h"
 
+#include "fc/core.h"
 #include "fc/runtime_config.h"
 
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
+#include "flight/launch_wing.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/tailsitter.h"
@@ -378,6 +380,7 @@ static bool imuIsAccelerometerHealthy(float accMagnitude)
 #define WING_TRACK_MAX_ACCEL_CMSS   (2.0f * 981.0f)  // harder than any turn it flies: a glitch in the GPS velocity
 #define WING_TURN_SPEED_MIN         0.5f            // of the cruise speed
 #define WING_TURN_SPEED_MAX         2.0f
+#define WING_ACCEL_MAX_MSS          3.0f            // limits what a badly tuned airspeed model can do to the attitude
 
 #ifdef USE_GPS
 // Turning at a steady airspeed through a steady wind, the track's acceleration is the air
@@ -463,6 +466,21 @@ static float imuWingForwardSpeed(timeUs_t nowUs, float dtS, const vector3_t *gyr
     UNUSED(gyroRadS);
 #endif
     return ARMING_FLAG(ARMED) ? autopilotWingConfig()->cruiseSpeed * 0.1f : 0.0f;
+}
+
+// The forward acceleration of the airspeed model. The model does not know about the ground or the hand
+// holding the aircraft, so it says nothing before the flight.
+static float imuWingForwardAccel(void)
+{
+    if (!ARMING_FLAG(ARMED) || !wasThrottleRaised()) {
+        return 0.0f;
+    }
+#ifdef USE_LAUNCH_WING
+    if (launchWingAwaitingThrow()) {
+        return 0.0f;
+    }
+#endif
+    return constrainf(pidGetWingTpaAcceleration(), -WING_ACCEL_MAX_MSS, WING_ACCEL_MAX_MSS);
 }
 
 // A wing flying along its body X axis reads omega x (V, 0, 0) on top of gravity. In a
@@ -763,6 +781,7 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
 #ifdef USE_WING
     UNUSED(imuWingForwardSpeed);
     UNUSED(imuRemoveCentripetalAcc);
+    UNUSED(imuWingForwardAccel);
 #endif
 
 #if defined(USE_GPS)
@@ -902,22 +921,31 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     const vector3_t *accAdc = &acc.accADC;
     float accMagnitude = acc.accMagnitude;
 #ifdef USE_WING
+    bool wingAccHealthy = true;
     vector3_t accWing;
     if (isFixedWing()) {
         const vector3_t gyroRadS = {{ DEGREES_TO_RADIANS(gyroAverage[X]), DEGREES_TO_RADIANS(gyroAverage[Y]), DEGREES_TO_RADIANS(gyroAverage[Z]) }};
         accWing = acc.accADC;
         float forwardSpeed = imuWingForwardSpeed(currentTimeUs, dt, &gyroRadS);
+        float forwardAccel = imuWingForwardAccel();
 #if ENABLE_TAILSITTER
         // The cruise model assumes velocity along body X. In hover that axis points up.
         forwardSpeed *= tailsitterForwardFlightWeight();
+        forwardAccel *= tailsitterForwardFlightWeight();
 #endif
         imuRemoveCentripetalAcc(&accWing, &gyroRadS, forwardSpeed);
+        // checked before and after, so that a wrong forward acceleration cannot let in a reading that was out of range
+        wingAccHealthy = imuIsAccelerometerHealthy(vector3Norm(&accWing) * acc.dev.acc_1G_rec);
+        // speeding up reads as nose up and slowing down as nose down
+        accWing.x -= forwardAccel * acc.dev.acc_1G / G_ACCELERATION;
         accAdc = &accWing;
         accMagnitude = vector3Norm(&accWing) * acc.dev.acc_1G_rec;
     }
+#else
+    const bool wingAccHealthy = true;
 #endif
 
-    const bool useAcc = imuIsAccelerometerHealthy(accMagnitude); // the smoothed acceleration, less a wing's turn, is within 10% of 1G
+    const bool useAcc = wingAccHealthy && imuIsAccelerometerHealthy(accMagnitude); // the smoothed acceleration, less a wing's turn, is within 10% of 1G
     imuMahonyAHRSupdate(dt,
                         DEGREES_TO_RADIANS(gyroAverage[X]), DEGREES_TO_RADIANS(gyroAverage[Y]), DEGREES_TO_RADIANS(gyroAverage[Z]),
                         useAcc, accAdc->x, accAdc->y, accAdc->z,

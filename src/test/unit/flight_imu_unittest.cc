@@ -870,6 +870,8 @@ extern "C" {
     void mixerSetThrottleAngleCorrection(int) {};
     bool gpsRescueIsRunning(void) { return false; }
     bool isFixedWing(void) { return testIsFixedWing; }
+    float pidGetWingTpaAcceleration(void) { return 0.0f; }
+    bool wasThrottleRaised(void) { return true; }
 #if ENABLE_TAILSITTER
     tailsitterConfig_t tailsitterConfig_System;
     bool failsafeIsActive(void) { return false; }

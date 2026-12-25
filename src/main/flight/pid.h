@@ -406,6 +406,7 @@ typedef struct tpaSpeedParams_s {
     float inversePropMaxSpeed;
     float twr;
     float speed;
+    float acceleration;         // change of speed in the BASIC, ADVANCED and BASIC_3D models, m/s^2
     float velocityLeft;         // BASIC_3D: sideways part of speed in body axes, m/s, left positive
     float velocityUp;           // BASIC_3D: vertical part of speed in body axes, m/s, up positive
     float crossflowPerG;        // BASIC_3D: vertical flow times airspeed that makes 1 g of lift, m^2/s^2
@@ -606,6 +607,7 @@ void pidSetItermReset(bool enabled);
 #ifdef USE_WING
 void pidResetTpaSpeed(void);
 float pidGetWingTpaSpeed(void);
+float pidGetWingTpaAcceleration(void);
 float pidWingTpaSteadySpeed(float throttle);
 #endif
 float pidGetPreviousSetpoint(int axis);
