@@ -408,6 +408,7 @@ typedef struct tpaSpeedParams_s {
     float inversePropMaxSpeed;
     float twr;
     float speed;
+    float acceleration;
     float velocityLeft;         // body axes, part of speed
     float velocityUp;           // body axes, part of speed
     float speedSquaredPerG;     // airspeed times vertical flow that makes 1 g of lift, m^2/s^2
@@ -608,6 +609,7 @@ void pidSetItermReset(bool enabled);
 #ifdef USE_WING
 void pidResetTpaSpeed(void);
 float pidGetWingTpaSpeed(void);
+float pidGetWingTpaAcceleration(void);
 float pidWingTpaSteadySpeed(float throttle);
 #endif
 float pidGetPreviousSetpoint(int axis);

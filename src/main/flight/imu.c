@@ -36,10 +36,12 @@
 
 #include "drivers/time.h"
 
+#include "fc/core.h"
 #include "fc/runtime_config.h"
 
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
+#include "flight/launch_wing.h"
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "fc/rc.h"
@@ -130,6 +132,9 @@ PG_RESET_TEMPLATE(imuConfig_t, imuConfig,
     .small_angle = DEFAULT_SMALL_ANGLE,
     .imu_process_denom = 2,
     .mag_declination = 0,
+#ifdef USE_WING
+    .imu_wing_accel_comp = false,
+#endif
 );
 
 static void imuQuaternionComputeProducts(quaternion_t *quat, quaternionProducts *quatProd)
@@ -188,6 +193,12 @@ void imuConfigure(uint16_t throttle_correction_angle, uint8_t throttle_correctio
     // current default for imu_dcm_kp is 2500; our 'normal' or baseline value for imuDcmKp is 0.25
     imuRuntimeConfig.imuDcmKp = imuConfig()->imu_dcm_kp / 10000.0f;
     imuRuntimeConfig.imuDcmKi = imuConfig()->imu_dcm_ki / 10000.0f;
+#ifdef USE_WING
+    if (imuConfig()->imu_wing_accel_comp) {
+        // The airspeed model follows the attitude estimate. Integral feedback can make this loop oscillate.
+        imuRuntimeConfig.imuDcmKi = 0.0f;
+    }
+#endif
     // magnetic declination has negative sign (positive clockwise when seen from top)
     const float imuMagneticDeclinationRad = DEGREES_TO_RADIANS(imuConfig()->mag_declination / 10.0f);
     // north_ef: magnetic-north reference in the horizontal earth frame (NWU).
@@ -363,6 +374,7 @@ static bool imuIsAccelerometerHealthy(float accMagnitude)
 #define WING_TRACK_MAX_ACCEL_CMSS   (2.0f * 981.0f)  // harder than any turn it flies: a glitch in the GPS velocity
 #define WING_TURN_SPEED_MIN         0.5f            // of the cruise speed
 #define WING_TURN_SPEED_MAX         2.0f
+#define WING_FORWARD_ACCEL_MAX_MSS  3.0f            // a tilt of 17 degrees
 
 #ifdef USE_GPS
 // Turning at a steady airspeed through a steady wind, the track's acceleration is the air
@@ -460,6 +472,32 @@ STATIC_UNIT_TESTED void imuRemoveCentripetalAcc(vector3_t *accAdc, const vector3
     vector3Cross(&centripetal, gyroRadS, &velocity);
     vector3Scale(&centripetal, &centripetal, acc.dev.acc_1G / G_ACCELERATION);
     vector3Sub(accAdc, accAdc, &centripetal);
+}
+
+// Launch mode tells when the throw occurs. Without launch mode, this function does not know that the ground
+// or a hand still holds the aircraft.
+STATIC_UNIT_TESTED float imuWingForwardAccel(void)
+{
+    if (!imuConfig()->imu_wing_accel_comp || !ARMING_FLAG(ARMED) || !wasThrottleRaised() || launchWingAwaitingThrow()) {
+        return 0.0f;
+    }
+    return constrainf(pidGetWingTpaAcceleration(), -WING_FORWARD_ACCEL_MAX_MSS, WING_FORWARD_ACCEL_MAX_MSS);
+}
+
+static bool imuIsWingAccHealthy(const vector3_t *accAdc)
+{
+    return imuIsAccelerometerHealthy(vector3Norm(accAdc) * acc.dev.acc_1G_rec);
+}
+
+// Leaves only gravity in the reading and returns whether it can be used.
+STATIC_UNIT_TESTED bool imuCompensateWingAcc(vector3_t *accAdc, const vector3_t *gyroRadS, float forwardSpeedMs, float forwardAccelMss)
+{
+    imuRemoveCentripetalAcc(accAdc, gyroRadS, forwardSpeedMs);
+    const bool healthyBefore = imuIsWingAccHealthy(accAdc);
+    accAdc->x -= forwardAccelMss * acc.dev.acc_1G / G_ACCELERATION;
+    DEBUG_SET(DEBUG_ATTITUDE, 7, lrintf(forwardAccelMss * 100.0f));  //!< Forward Acceleration Removed [unit:cm/s2]
+    // The first check is necessary because a wrong airspeed model can make a bad reading look healthy.
+    return healthyBefore && imuIsWingAccHealthy(accAdc);
 }
 #endif
 
@@ -752,7 +790,8 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     UNUSED(currentTimeUs);
 #ifdef USE_WING
     UNUSED(imuWingForwardSpeed);
-    UNUSED(imuRemoveCentripetalAcc);
+    UNUSED(imuWingForwardAccel);
+    UNUSED(imuCompensateWingAcc);
 #endif
 
 #if defined(USE_GPS)
@@ -866,19 +905,17 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     }
 
     const vector3_t *accAdc = &acc.accADC;
-    float accMagnitude = acc.accMagnitude;
+    bool useAcc = imuIsAccelerometerHealthy(acc.accMagnitude); // the smoothed acceleration is within 10% of 1G
 #ifdef USE_WING
     vector3_t accWing;
     if (isFixedWing()) {
         const vector3_t gyroRadS = {{ DEGREES_TO_RADIANS(gyroAverage[X]), DEGREES_TO_RADIANS(gyroAverage[Y]), DEGREES_TO_RADIANS(gyroAverage[Z]) }};
         accWing = acc.accADC;
-        imuRemoveCentripetalAcc(&accWing, &gyroRadS, imuWingForwardSpeed(currentTimeUs, dt, &gyroRadS));
+        useAcc = imuCompensateWingAcc(&accWing, &gyroRadS, imuWingForwardSpeed(currentTimeUs, dt, &gyroRadS), imuWingForwardAccel());
         accAdc = &accWing;
-        accMagnitude = vector3Norm(&accWing) * acc.dev.acc_1G_rec;
     }
 #endif
 
-    const bool useAcc = imuIsAccelerometerHealthy(accMagnitude); // the smoothed acceleration, less a wing's turn, is within 10% of 1G
     imuMahonyAHRSupdate(dt,
                         DEGREES_TO_RADIANS(gyroAverage[X]), DEGREES_TO_RADIANS(gyroAverage[Y]), DEGREES_TO_RADIANS(gyroAverage[Z]),
                         useAcc, accAdc->x, accAdc->y, accAdc->z,

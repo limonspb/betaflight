@@ -1625,6 +1625,32 @@ TEST(pidControllerTest, testTpaSpeedBasic3dStaysBoundedWithExtremeSettings)
     }
 }
 
+TEST(pidControllerTest, testTpaAccelerationIsRateOfSpeed)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    const float speedBefore = runWingTpaSpeed(1.0f);
+    const float speedAfter = runWingTpaSpeed(0.01f);
+    EXPECT_NEAR((speedAfter - speedBefore) / 0.01f, pidGetWingTpaAcceleration(), 0.05f);
+    EXPECT_GT(pidGetWingTpaAcceleration(), 1.0f);
+}
+
+TEST(pidControllerTest, testTpaAccelerationIsZeroAtRest)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    simulatedMotorOutputRms = 0.0f;
+    setWingAttitude(0.0f, -45.0f);
+    EXPECT_FLOAT_EQ(0.0f, runWingTpaSpeed(1.0f));
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaAcceleration());
+}
+
+TEST(pidControllerTest, testTpaSpeedResetClearsAcceleration)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    runWingTpaSpeed(1.0f);
+    pidResetTpaSpeed();
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaAcceleration());
+}
+
 TEST(pidControllerTest, testTpaSpeedIsKeptWhenReinitialised)
 {
     initWingTpaCruise(TPA_SPEED_BASIC_3D);
@@ -1634,6 +1660,9 @@ TEST(pidControllerTest, testTpaSpeedIsKeptWhenReinitialised)
     pidInitConfig(pidProfile);
     EXPECT_FLOAT_EQ(speed, pidGetWingTpaSpeed());
     EXPECT_FLOAT_EQ(velocityUp, pidRuntime.tpaSpeed.velocityUp);
+
+    runWingTpaSpeed(0.001f);
+    EXPECT_NEAR(0.0f, pidGetWingTpaAcceleration(), 0.01f);
 }
 
 TEST(pidControllerTest, testTpaSpeedRestartsWhenTypeChanges)

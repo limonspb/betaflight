@@ -361,6 +361,7 @@ static void updateWingSpeed(float throttle, float gravityShare)
 
     pidRuntime.tpaSpeed.speed += acceleration * pidRuntime.dT;
     pidRuntime.tpaSpeed.speed = MAX(0.0f, pidRuntime.tpaSpeed.speed);
+    pidRuntime.tpaSpeed.acceleration = pidRuntime.tpaSpeed.speed > 0.0f ? acceleration : 0.0f;
 }
 
 static void updateWingSpeedAlongNose(float throttle)
@@ -1808,6 +1809,7 @@ void pidSetItermReset(bool enabled)
 void pidResetTpaSpeed(void)
 {
     pidRuntime.tpaSpeed.speed = 0.0f;
+    pidRuntime.tpaSpeed.acceleration = 0.0f;
     pidRuntime.tpaSpeed.velocityLeft = 0.0f;
     pidRuntime.tpaSpeed.velocityUp = 0.0f;
 }
@@ -1815,6 +1817,12 @@ void pidResetTpaSpeed(void)
 float pidGetWingTpaSpeed(void)
 {
     return pidRuntime.tpaSpeed.speed;
+}
+
+// m/s^2, 0 for TPA_SPEED_PITOT, which has no acceleration model
+float pidGetWingTpaAcceleration(void)
+{
+    return pidRuntime.tpaSpeed.acceleration;
 }
 
 // The speed the TPA model settles at in level flight on a throttle, where its thrust less its

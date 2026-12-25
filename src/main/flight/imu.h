@@ -67,6 +67,9 @@ typedef struct imuConfig_s {
     uint8_t small_angle;
     uint8_t imu_process_denom;
     int16_t mag_declination;      // Magnetic declination in degrees * 10
+#ifdef USE_WING
+    uint8_t imu_wing_accel_comp;  // take the airspeed model's forward acceleration out of the accelerometer reading
+#endif
 } imuConfig_t;
 
 PG_DECLARE(imuConfig_t, imuConfig);

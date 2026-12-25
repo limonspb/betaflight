@@ -72,6 +72,8 @@ extern "C" {
     float imuCalcMagErr(void);
     float imuCalcCourseErr(float courseOverGround);
     void imuRemoveCentripetalAcc(vector3_t *accAdc, const vector3_t *gyroRadS, float speedMs);
+    float imuWingForwardAccel(void);
+    bool imuCompensateWingAcc(vector3_t *accAdc, const vector3_t *gyroRadS, float forwardSpeedMs, float forwardAccelMss);
     float imuWingTurnSpeedMs(timeUs_t nowUs, float dtS, const vector3_t *gyroRadS);
     extern quaternion_t q;
     extern matrix33_t rMat;
@@ -437,6 +439,9 @@ static CoordinatedTurn coordinatedTurn(float bankDeg, float speedMs)
 
 static bool testIsFixedWing;
 static bool testGpsNewData;
+static bool testThrottleRaised;
+static bool testAwaitingThrow;
+static float testTpaAcceleration;
 static uint32_t testSensors = SENSOR_ACC;
 static float testGyroDps[XYZ_AXIS_COUNT];
 
@@ -460,6 +465,21 @@ TEST(FlightImuWingTest, CentripetalRemovalLeavesGravityInACoordinatedTurn)
 // imu.c keeps the time of its previous update across tests
 static timeUs_t timeUs;
 
+static void startArmedWingImu(void)
+{
+    imuConfigMutable()->imu_dcm_kp = 2500;
+    imuConfigMutable()->imu_dcm_ki = 0;
+    imuConfigure(0, 0);
+
+    acc.dev.acc_1G = 512;
+    acc.dev.acc_1G_rec = 1.0f / acc.dev.acc_1G;
+    acc.isAccelUpdatedAtLeastOnce = true;
+    vector3Zero(&mag.magADC);
+
+    armingFlags = ARMED;
+    testIsFixedWing = true;
+}
+
 class CoordinatedTurnTest : public ::testing::Test {
 protected:
     static constexpr float bankDeg = 20.0f;
@@ -468,21 +488,11 @@ protected:
 
     void SetUp() override
     {
-        imuConfigMutable()->imu_dcm_kp = 2500;
-        imuConfigMutable()->imu_dcm_ki = 0;
-        imuConfigure(0, 0);
-
-        acc.dev.acc_1G = 512;
-        acc.dev.acc_1G_rec = 1.0f / acc.dev.acc_1G;
-        acc.isAccelUpdatedAtLeastOnce = true;
-        vector3Zero(&mag.magADC);
-
-        armingFlags = ARMED;
+        startArmedWingImu();
         stateFlags = GPS_FIX;
         gpsSol.numSat = 12;
         gpsSol.groundSpeed = speedMs * 100;
         testSensors = SENSOR_ACC | SENSOR_GPS;
-        testIsFixedWing = true;
         autopilotWingConfigMutable()->cruiseSpeed = lrintf(speedMs * 10.0f);
 
         quaternion_from_axis_angle(&q, DEGREES_TO_RADIANS(bankDeg), 1, 0, 0);
@@ -736,6 +746,185 @@ TEST_F(CoordinatedTurnTest, WingHoldsTheBankOnTheCruiseSpeedWithoutGps)
     EXPECT_LT(maxPitchErr, 1.0f);
 }
 
+class ForwardAccelTest : public ::testing::Test {
+protected:
+    static constexpr float dt = 0.01f;
+
+    void SetUp() override
+    {
+        startArmedWingImu();
+        imuConfigMutable()->imu_wing_accel_comp = true;
+        testThrottleRaised = true;
+        testAwaitingThrow = false;
+        testTpaAcceleration = 2.0f;
+    }
+
+    void TearDown() override
+    {
+        armingFlags = 0;
+        imuConfigMutable()->imu_wing_accel_comp = false;
+        imuConfigMutable()->imu_dcm_ki = 0;
+        imuConfigure(0, 0);
+        testIsFixedWing = false;
+        testThrottleRaised = false;
+        testAwaitingThrow = false;
+        testTpaAcceleration = 0.0f;
+    }
+
+    void setAttitude(float degrees, float x, float y)
+    {
+        quaternion_from_axis_angle(&q, DEGREES_TO_RADIANS(degrees), x, y, 0);
+        imuComputeRotationMatrix();
+        imuUpdateEulerAngles();
+    }
+
+    void fuse(float seconds, float forwardG, float upG)
+    {
+        acc.accADC = {{ forwardG * acc.dev.acc_1G, 0.0f, upG * acc.dev.acc_1G }};
+        for (int i = 0; i < lrintf(seconds / dt); i++) {
+            timeUs += lrintf(dt * 1e6f);
+            imuUpdateAttitude(timeUs);
+        }
+    }
+
+    float pitchDeg(void)
+    {
+        return attitude.values.pitch / 10.0f;
+    }
+
+    // Steady level flight at half throttle with the BASIC model and tpa_speed_basic_gravity 50. The attitude
+    // estimate starts with the nose 10 degrees too low.
+    void flyLevelFromWrongPitch(float delayS, float seconds)
+    {
+        const float thrust = G_ACCELERATION;
+        const float dragMassRatio = 1.0f / (sq(2.0f / logf(3.0f)) * 4.0f * G_ACCELERATION * sq(delayS));
+        float speed = sqrtf(thrust / dragMassRatio);
+
+        setAttitude(10.0f, 0, 1);
+        lowestPitchDeg = pitchDeg();
+        for (int i = 0; i < lrintf(seconds / dt); i++) {
+            testTpaAcceleration = thrust - dragMassRatio * sq(speed) + G_ACCELERATION * getSinPitchAngle();
+            speed += testTpaAcceleration * dt;
+            fuse(dt, 0.0f, 1.0f);
+            lowestPitchDeg = fminf(lowestPitchDeg, pitchDeg());
+        }
+    }
+
+    float lowestPitchDeg;
+};
+
+TEST_F(ForwardAccelTest, IsTheAirspeedModelsAcceleration)
+{
+    EXPECT_FLOAT_EQ(2.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, IsLimited)
+{
+    testTpaAcceleration = 10.0f;
+    EXPECT_FLOAT_EQ(3.0f, imuWingForwardAccel());
+    testTpaAcceleration = -10.0f;
+    EXPECT_FLOAT_EQ(-3.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, IsZeroWhenDisarmed)
+{
+    armingFlags = 0;
+    EXPECT_FLOAT_EQ(0.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, IsZeroWhenSwitchedOff)
+{
+    imuConfigMutable()->imu_wing_accel_comp = false;
+    EXPECT_FLOAT_EQ(0.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, IsZeroBeforeTheThrottleIsRaised)
+{
+    testThrottleRaised = false;
+    EXPECT_FLOAT_EQ(0.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, IsZeroWhileAwaitingTheThrow)
+{
+    testAwaitingThrow = true;
+    EXPECT_FLOAT_EQ(0.0f, imuWingForwardAccel());
+}
+
+TEST_F(ForwardAccelTest, TheReadingIsLeftWithGravity)
+{
+    const vector3_t still = {{ 0.0f, 0.0f, 0.0f }};
+    vector3_t accAdc = {{ 0.25f * 512, 0.0f, 512.0f }};
+    EXPECT_TRUE(imuCompensateWingAcc(&accAdc, &still, 15.0f, 0.25f * G_ACCELERATION));
+    EXPECT_NEAR(0.0f, accAdc.x, 1e-3f);
+    EXPECT_FLOAT_EQ(0.0f, accAdc.y);
+    EXPECT_FLOAT_EQ(512.0f, accAdc.z);
+}
+
+TEST_F(ForwardAccelTest, TheReadingHasToBeWithin10PercentOf1GBeforeAndAfter)
+{
+    const vector3_t still = {{ 0.0f, 0.0f, 0.0f }};
+    // 1.12 g before, 1.07 g after
+    vector3_t outsideBefore = {{ 0.33f * 512, 0.0f, 1.07f * 512 }};
+    EXPECT_FALSE(imuCompensateWingAcc(&outsideBefore, &still, 15.0f, 3.0f));
+    // 1.08 g before, 1.19 g after
+    vector3_t outsideAfter = {{ -0.25f * 512, 0.0f, 1.05f * 512 }};
+    EXPECT_FALSE(imuCompensateWingAcc(&outsideAfter, &still, 15.0f, 3.0f));
+}
+
+TEST_F(ForwardAccelTest, AnUnusableReadingLeavesTheAttitudeAlone)
+{
+    testTpaAcceleration = 3.0f;
+    setAttitude(20.0f, 1, 0);
+    fuse(2.0f, -0.25f, 1.05f);
+    EXPECT_NEAR(20.0f, attitude.values.roll / 10.0f, 0.1f);
+}
+
+TEST_F(ForwardAccelTest, SpeedingUpDoesNotRaiseTheNose)
+{
+    setAttitude(0.0f, 0, 1);
+    fuse(5.0f, 2.0f / G_ACCELERATION, 1.0f);
+    EXPECT_NEAR(0.0f, pitchDeg(), 0.2f);
+}
+
+TEST_F(ForwardAccelTest, SlowingDownDoesNotLowerTheNose)
+{
+    testTpaAcceleration = -2.0f;
+    setAttitude(0.0f, 0, 1);
+    fuse(5.0f, -2.0f / G_ACCELERATION, 1.0f);
+    EXPECT_NEAR(0.0f, pitchDeg(), 0.2f);
+}
+
+TEST_F(ForwardAccelTest, SwitchedOffTheAttitudeIsAsWithoutTheAirspeedModel)
+{
+    testTpaAcceleration = 0.0f;
+    setAttitude(0.0f, 0, 1);
+    fuse(5.0f, 2.0f / G_ACCELERATION, 1.0f);
+    const quaternion_t withoutModel = q;
+
+    imuConfigMutable()->imu_wing_accel_comp = false;
+    testTpaAcceleration = 2.0f;
+    setAttitude(0.0f, 0, 1);
+    fuse(5.0f, 2.0f / G_ACCELERATION, 1.0f);
+    EXPECT_EQ(0, memcmp(&withoutModel, &q, sizeof(q)));
+    EXPECT_LT(pitchDeg(), -6.0f);
+}
+
+TEST_F(ForwardAccelTest, AWrongPitchDecaysThoughTheAirspeedModelFollowsIt)
+{
+    flyLevelFromWrongPitch(3.0f, 25.0f);
+    EXPECT_GT(lowestPitchDeg, -2.5f);
+    EXPECT_NEAR(0.0f, pitchDeg(), 1.0f);
+}
+
+TEST_F(ForwardAccelTest, IntegralFeedbackDoesNotMakeTheAttitudeOscillate)
+{
+    imuConfigMutable()->imu_dcm_ki = 1600;
+    imuConfigure(0, 0);
+    flyLevelFromWrongPitch(1.0f, 60.0f);
+    EXPECT_GT(lowestPitchDeg, -2.5f);
+    EXPECT_NEAR(0.0f, pitchDeg(), 0.2f);
+}
+
 // STUBS
 
 extern "C" {
@@ -789,6 +978,9 @@ extern "C" {
     void mixerSetThrottleAngleCorrection(int) {};
     bool gpsRescueIsRunning(void) { return false; }
     bool isFixedWing(void) { return testIsFixedWing; }
+    bool wasThrottleRaised(void) { return testThrottleRaised; }
+    bool launchWingAwaitingThrow(void) { return testAwaitingThrow; }
+    float pidGetWingTpaAcceleration(void) { return testTpaAcceleration; }
     void pinioBoxTaskControl(void) {}
     void schedulerIgnoreTaskExecTime(void) {}
     void schedulerIgnoreTaskStateTime(void) {}
