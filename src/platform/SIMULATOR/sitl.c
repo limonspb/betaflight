@@ -869,7 +869,8 @@ static bool receiveRc(uint32_t timeoutMs)
     rcPkt.link_quality = -1.0f;
     const int n = udpRecv(&rcLink, &rcPkt, sizeof(rc_packet), timeoutMs);
     if (n >= 0) {
-        lockstepRcCount++;
+        // Counted senders skip zero, which means no count.
+        lockstepRcCount = lockstepRcCount == UINT32_MAX ? 1 : lockstepRcCount + 1;
     }
     if (n >= (int)RC_PACKET_SIZE_BASIC && n % sizeof(float) == 0) {
         if (!rc_received) {
@@ -883,6 +884,19 @@ static bool receiveRc(uint32_t timeoutMs)
         rxUpdateUdpChannels(rcPkt.channels, SIMULATOR_MAX_RC_CHANNELS);
     }
     return n >= 0;
+}
+
+// Read only queued packets. A count also keeps RC for the next step in the socket.
+static void drainRc(uint32_t sent)
+{
+    for (unsigned i = 0; i < 64; i++) {
+        if (sent && (int32_t)(sent - lockstepRcCount) <= 0) {
+            break;
+        }
+        if (!receiveRc(0)) {
+            break;
+        }
+    }
 }
 
 // Not with --lockstep: the FDM thread reads the RC packets before each step
@@ -1211,9 +1225,8 @@ static void lockstepFdm(const fdm_packet *pkt)
     const uint64_t cycleNs = (uint64_t)getTask(TASK_GYRO)->attribute->desiredPeriodUs * 1000;
     const uint64_t fromNs = next.targetNs;
     sitlLockstepResult_e result = SITL_LOCKSTEP_REPEAT;
-    if (pkt->flags & SITL_FDM_FLAG_PAUSED) {
-        sitlLockstepHold(&next, pkt->timestamp);  // no time while paused
-    } else if (workerRunning) {
+    const bool paused = (pkt->flags & SITL_FDM_FLAG_PAUSED) != 0;
+    if (!paused && workerRunning) {
         result = sitlLockstepUpdate(&next, pkt->timestamp, cycleNs);
     }
     if (result != SITL_LOCKSTEP_REPEAT) {
@@ -1242,9 +1255,7 @@ static void lockstepFdm(const fdm_packet *pkt)
                 receiveRc(1);
             }
         } else {
-            // With no count, drain the RC queue up to a bounded number of packets.
-            for (unsigned i = 0; i < 64 && receiveRc(0); i++) {
-            }
+            drainRc(0);
         }
         applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, micros64_real());
 
@@ -1277,10 +1288,14 @@ static void lockstepFdm(const fdm_packet *pkt)
             printf("[SITL] lockstep t=%us pid %u/s\n", (unsigned)lockstepPidSecond, (unsigned)lockstepPidCycles);
             printStatus();
         }
-    } else if (pkt->flags & SITL_FDM_FLAG_PAUSED) {
-        pthread_mutex_lock(&lockstepLock);
-        lockstepTime = next;
-        pthread_mutex_unlock(&lockstepLock);
+    } else if (workerRunning && sitlLockstepHold(&next, pkt->timestamp)) {
+        // RC can continue while the clock is stopped. Do not wait or reset the count.
+        drainRc(pkt->rc_packet_count);
+        if (paused) {
+            pthread_mutex_lock(&lockstepLock);
+            lockstepTime = next;
+            pthread_mutex_unlock(&lockstepLock);
+        }
     }
 
     pthread_mutex_lock(&outputLock);
