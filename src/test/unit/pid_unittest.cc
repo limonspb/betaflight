@@ -95,6 +95,7 @@ extern "C" {
     acc_t acc;
     gyro_t gyro;
     attitudeEulerAngles_t attitude;
+    matrix33_t rMat;
 
     PG_REGISTER(rxConfig_t, rxConfig, PG_RX_CONFIG, 0);
     PG_REGISTER(accelerometerConfig_t, accelerometerConfig, PG_ACCELEROMETER_CONFIG, 0);
@@ -1402,5 +1403,224 @@ TEST(pidControllerTest, testTpaSpeedAdvancedMaxSpeedIsDiveSpeed)
     pidProfile->tpa_speed_type = TPA_SPEED_ADVANCED;
     const float diveSpeed = runWingTpaDive();
     EXPECT_NEAR(diveSpeed, pidRuntime.tpaSpeed.maxSpeed, 0.01f * pidRuntime.tpaSpeed.maxSpeed);
+}
+
+static void setWingAccG(float forward, float left, float up)
+{
+    acc.dev.acc_1G = 256;
+    acc.dev.acc_1G_rec = 1.0f / acc.dev.acc_1G;
+    acc.accADC.x = forward * acc.dev.acc_1G;
+    acc.accADC.y = left * acc.dev.acc_1G;
+    acc.accADC.z = up * acc.dev.acc_1G;
+}
+
+static void setWingAttitude(float rollDegrees, float noseDownDegrees)
+{
+    const float roll = DEGREES_TO_RADIANS(rollDegrees);
+    const float pitch = DEGREES_TO_RADIANS(noseDownDegrees);
+    attitude.values.roll = lrintf(rollDegrees * 10.0f);
+    attitude.values.pitch = lrintf(noseDownDegrees * 10.0f);
+    rMat.m[NWU_U][X] = -sinf(pitch);
+    rMat.m[NWU_U][Y] = sinf(roll) * cosf(pitch);
+    rMat.m[NWU_U][Z] = cosf(roll) * cosf(pitch);
+}
+
+// Level at half throttle. The accelerometer reads 1 g.
+static void initWingTpaCruise(tpaSpeedType_t type, int16_t pitchOffset = 0)
+{
+    resetTest();
+    sensorsSet(SENSOR_ACC);
+    simulatedFixedWing = true;
+    simulatedMotorOutputRms = 0.5f;
+    setWingAttitude(0.0f, 0.0f);
+    setWingAccG(0.0f, 0.0f, 1.0f);
+    pidProfile->tpa_speed_type = type;
+    pidProfile->tpa_speed_pitch_offset = pitchOffset;
+    gyro.targetLooptime = 1000; // 1 kHz
+    pidInit(pidProfile);
+}
+
+static float runWingTpaSpeed(float seconds)
+{
+    const int loops = lrintf(seconds * pidRuntime.pidFrequency);
+    for (int loop = 0; loop < loops; loop++) {
+        pidUpdateTpaFactor(1.0f);
+    }
+    return pidGetWingTpaSpeed();
+}
+
+// The speed at which thrust, drag and gravity balance at half throttle
+static float wingBalancedSpeed(float gravityShare)
+{
+    return sqrtf((0.25f * pidRuntime.tpaSpeed.twr + gravityShare) * G_ACCELERATION / pidRuntime.tpaSpeed.dragMassRatio);
+}
+
+// The vertical flow that makes 1 g of lift
+static float wingFlowPerG(float speed)
+{
+    return G_ACCELERATION / (pidProfile->tpa_speed_basic_lift / 1000.0f * speed);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasicHasNoCrossflow)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    setWingAccG(0.0f, 0.1f, 1.0f);
+    runWingTpaSpeed(10.0f);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dMatchesBasicInLevelFlight)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    const float basicSpeed = runWingTpaSpeed(30.0f);
+
+    // Level flight needs an angle of attack. Thus the nose points above the path.
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAttitude(0.0f, -RADIANS_TO_DEGREES(asinf(wingFlowPerG(basicSpeed) / basicSpeed)));
+    EXPECT_NEAR(basicSpeed, runWingTpaSpeed(30.0f), 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dSteadySpeedIgnoresPitchOffset)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    const float steadySpeed = pidWingTpaSteadySpeed(0.5f);
+
+    initWingTpaCruise(TPA_SPEED_BASIC_3D, 50);
+    EXPECT_FLOAT_EQ(steadySpeed, pidWingTpaSteadySpeed(0.5f));
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dLiftGivesVerticalFlow)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAccG(0.0f, 0.0f, 2.0f);
+    const float speed = runWingTpaSpeed(10.0f);
+    EXPECT_NEAR(-2.0f * wingFlowPerG(speed), pidRuntime.tpaSpeed.velocityUp, 0.01f);
+    EXPECT_NEAR(0.0f, pidRuntime.tpaSpeed.velocityLeft, 0.001f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dSideForceGivesSidewaysFlow)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAccG(0.0f, 0.1f, 0.0f);
+    const float speed = runWingTpaSpeed(10.0f);
+    EXPECT_NEAR(-0.1f * 10.0f * wingFlowPerG(speed), pidRuntime.tpaSpeed.velocityLeft, 0.01f);
+    EXPECT_NEAR(0.0f, pidRuntime.tpaSpeed.velocityUp, 0.001f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dWithoutLiftFliesAtZeroLiftAngle)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D, -100);
+    setWingAccG(0.0f, 0.0f, 0.0f);
+    const float speed = runWingTpaSpeed(10.0f);
+    EXPECT_NEAR(tanf(DEGREES_TO_RADIANS(10.0f)), pidRuntime.tpaSpeed.velocityUp / speed, 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dHasNoCrossflowAtRest)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    simulatedMotorOutputRms = 0.0f;
+    setWingAccG(0.0f, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(0.0f, runWingTpaSpeed(1.0f));
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dLimitsCrossflow)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAccG(0.0f, 16.0f, -16.0f);
+    const float speed = runWingTpaSpeed(10.0f);
+    EXPECT_GT(speed, 1.0f);
+    EXPECT_NEAR(-0.5f * speed, pidRuntime.tpaSpeed.velocityLeft, 0.05f);
+    EXPECT_NEAR(0.5f * speed, pidRuntime.tpaSpeed.velocityUp, 0.05f);
+}
+
+TEST(pidControllerTest, testTpaSpeedResetClearsCrossflow)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAccG(0.0f, 0.1f, 1.0f);
+    runWingTpaSpeed(10.0f);
+    pidResetTpaSpeed();
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaSpeed());
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dWithoutAccMovesAlongNose)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    sensorsClear(SENSOR_ACC);
+    EXPECT_NEAR(pidWingTpaSteadySpeed(0.5f), runWingTpaSpeed(30.0f), 0.01f);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dDivesAsFastAsBasic)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC);
+    setWingAttitude(0.0f, 90.0f);
+    const float basicSpeed = runWingTpaSpeed(30.0f);
+
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAttitude(0.0f, 90.0f);
+    setWingAccG(0.0f, 0.0f, 0.0f);
+    EXPECT_NEAR(basicSpeed, runWingTpaSpeed(30.0f), 0.01f);
+    EXPECT_NEAR(wingBalancedSpeed(1.0f), basicSpeed, 0.01f);
+}
+
+// In the next three tests, the force holds the crossflow at its limit of half the speed.
+
+TEST(pidControllerTest, testTpaSpeedBasic3dMovingToTheBellySinksUpright)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAccG(0.0f, 0.0f, 64.0f);
+    EXPECT_NEAR(wingBalancedSpeed(0.5f), runWingTpaSpeed(30.0f), 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dMovingToTheBellyClimbsInverted)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    setWingAttitude(180.0f, 0.0f);
+    setWingAccG(0.0f, 0.0f, 64.0f);
+    EXPECT_NEAR(wingBalancedSpeed(-0.5f), runWingTpaSpeed(30.0f), 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dSlippingToTheLowWingSinks)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    // The right wing is down. The force to the left shows a slip to the right.
+    setWingAttitude(30.0f, 0.0f);
+    setWingAccG(0.0f, 64.0f, 0.0f);
+    EXPECT_NEAR(wingBalancedSpeed(0.5f * sinf(DEGREES_TO_RADIANS(30.0f))), runWingTpaSpeed(30.0f), 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dStaysBoundedWithExtremeSettings)
+{
+    for (const uint16_t lift : { TPA_SPEED_PARAM_MIN, UINT16_MAX }) {
+        for (const uint16_t delay : { TPA_SPEED_PARAM_MIN, UINT16_MAX }) {
+            for (const uint16_t gravity : { TPA_SPEED_PARAM_MIN, UINT16_MAX }) {
+                SCOPED_TRACE(testing::Message() << "lift " << lift << " delay " << delay << " gravity " << gravity);
+                initWingTpaCruise(TPA_SPEED_BASIC_3D);
+                pidProfile->tpa_speed_basic_lift = lift;
+                pidProfile->tpa_speed_basic_delay = delay;
+                pidProfile->tpa_speed_basic_gravity = gravity;
+                pidInit(pidProfile);
+                setWingAccG(0.0f, 0.1f, 1.0f);
+
+                const tpaSpeedParams_t *tpa = &pidRuntime.tpaSpeed;
+                // One loop can add the full thrust and gravity to the top speed.
+                const float maxSpeed = tpa->maxSpeed + (tpa->twr + 1.0f) * G_ACCELERATION * pidRuntime.dT;
+                for (int loop = 0; loop < 5000; loop++) {
+                    pidUpdateTpaFactor(1.0f);
+                    ASSERT_TRUE(std::isfinite(tpa->speed));
+                    ASSERT_LE(tpa->speed, maxSpeed);
+                    ASSERT_LE(fabsf(tpa->velocityLeft), 0.5f * tpa->speed);
+                    ASSERT_LE(fabsf(tpa->velocityUp), 0.5f * tpa->speed);
+                    ASSERT_TRUE(std::isfinite(pidRuntime.tpaFactor));
+                }
+            }
+        }
+    }
 }
 #endif

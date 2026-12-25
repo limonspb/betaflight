@@ -82,6 +82,19 @@ static void tpaSpeedBasicInit(const pidProfile_t *pidProfile)
     pidRuntime.tpaSpeed.inversePropMaxSpeed = 0.0f;
 }
 
+#define WING_CROSSFLOW_FILTER_DELAY_S 0.1f
+
+static void tpaSpeedBasic3dInit(const pidProfile_t *pidProfile)
+{
+    tpaSpeedBasicInit(pidProfile);
+
+    pidRuntime.tpaSpeed.speedSquaredPerG = G_ACCELERATION / (pidProfile->tpa_speed_basic_lift / 1000.0f);
+    // For this model, the offset is the zero lift angle of attack. It must not tilt gravity.
+    pidRuntime.tpaSpeed.zeroLiftAngle = pidRuntime.tpaSpeed.pitchOffset;
+    pidRuntime.tpaSpeed.pitchOffset = 0.0f;
+    pidRuntime.tpaSpeed.crossflowFilterGain = pt1FilterGainFromDelay(WING_CROSSFLOW_FILTER_DELAY_S, pidRuntime.dT);
+}
+
 static void tpaSpeedAdvancedInit(const pidProfile_t *pidProfile)
 {
     // Advanced model uses prop pitch speed, and is quite limited when craft speed is far above prop pitch speed.
@@ -111,7 +124,7 @@ static void tpaSpeedAdvancedInit(const pidProfile_t *pidProfile)
 
 static void tpaSpeedInit(const pidProfile_t *pidProfile)
 {
-    pidRuntime.tpaSpeed.speed = 0.0f;
+    pidResetTpaSpeed();
     pidRuntime.tpaSpeed.maxVoltage = pidProfile->tpa_speed_max_voltage / 100.0f;
     pidRuntime.tpaSpeed.pitchOffset = pidProfile->tpa_speed_pitch_offset * M_PIf / 10.0f / 180.0f;
     pidRuntime.tpaSpeed.refSpeed = pidProfile->speed_curve_vref;
@@ -126,6 +139,9 @@ static void tpaSpeedInit(const pidProfile_t *pidProfile)
         break;
     case TPA_SPEED_PITOT:
         pidRuntime.tpaSpeed.maxSpeed = pidProfile->tpa_max_pitot_speed;
+        break;
+    case TPA_SPEED_BASIC_3D:
+        tpaSpeedBasic3dInit(pidProfile);
         break;
     default:
         break;

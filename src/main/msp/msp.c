@@ -2370,6 +2370,9 @@ case MSP_NAME:
         sbufWriteU16(dst, currentPidProfile->speed_curve_min);
         sbufWriteU16(dst, currentPidProfile->speed_curve_max);
         sbufWriteU8(dst, currentPidProfile->tpa_max_pitot_speed);
+#ifdef USE_WING
+        sbufWriteU16(dst, currentPidProfile->tpa_speed_basic_lift);
+#endif
         break;
     }
 
@@ -4732,6 +4735,11 @@ RAM_CODE static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t
         if (hasSpeedCurve && sbufBytesRemaining(src) >= 1) {
             currentPidProfile->tpa_max_pitot_speed = sbufReadU8Constrained(src, 1, 85);
         }
+#ifdef USE_WING
+        if (hasSpeedCurve && sbufBytesRemaining(src) >= 2) {
+            currentPidProfile->tpa_speed_basic_lift = sbufReadU16Constrained(src, TPA_SPEED_PARAM_MIN, UINT16_MAX);
+        }
+#endif
         pidInitConfig(currentPidProfile);
         break;
     }
