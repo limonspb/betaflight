@@ -1219,34 +1219,36 @@ static void lockstepFdm(const fdm_packet *pkt)
     } else if (workerRunning) {
         result = sitlLockstepUpdate(&next, pkt->timestamp, cycleNs);
     }
+    // RC sent before this packet counts from this step on. It is read with every packet, also while paused: the
+    // simulator may go on sending RC, and a full socket buffer would drop packets that the count then waits for.
+    // rc_packet_count != 0: the bridge's count of RC packets sent; wait (up to 50 ms) until that many came, so a
+    // datagram still in flight is not applied a step late
+    if (fdmFlagsPresent && pkt->rc_packet_count != 0) {
+        const uint64_t waitFromUs = micros64_real();
+        while ((int32_t)(pkt->rc_packet_count - lockstepRcCount) > 0) {
+            if (micros64_real() - waitFromUs >= 50000) {
+                if (!lockstepRcResyncSaid) {
+                    printf("[SITL] lockstep: %d RC packet(s) the FDM packet counts did not come in 50 ms: counting from here\n",
+                           (int)(int32_t)(pkt->rc_packet_count - lockstepRcCount));
+                    lockstepRcResyncSaid = true;
+                }
+                lockstepRcCount = pkt->rc_packet_count;
+                break;
+            }
+            receiveRc(1);
+        }
+        if ((int32_t)(pkt->rc_packet_count - lockstepRcCount) < 0) {
+            lockstepRcCount = pkt->rc_packet_count;  // a bridge restart: its count starts again
+        }
+    } else {
+        // With no count, drain the RC queue up to a bounded number of packets.
+        for (unsigned i = 0; i < 64 && receiveRc(0); i++) {
+        }
+    }
     if (result != SITL_LOCKSTEP_REPEAT) {
         if (result == SITL_LOCKSTEP_REBASE) {
             printf("[SITL] lockstep: FDM time %.6f s is Betaflight's %.6f s\n", pkt->timestamp,
                    next.targetNs * 1e-9);
-        }
-        // RC sent before this packet counts from this step on. rc_packet_count != 0: the bridge's count of RC packets
-        // sent; wait (up to 50 ms) until that many came, so a datagram still in flight is not applied a step late
-        if (fdmFlagsPresent && pkt->rc_packet_count != 0) {
-            const uint64_t waitFromUs = micros64_real();
-            while ((int32_t)(pkt->rc_packet_count - lockstepRcCount) > 0) {
-                if (micros64_real() - waitFromUs >= 50000) {
-                    if (!lockstepRcResyncSaid) {
-                        printf("[SITL] lockstep: %d RC packet(s) the FDM packet counts did not come in 50 ms: counting from here\n",
-                               (int)(int32_t)(pkt->rc_packet_count - lockstepRcCount));
-                        lockstepRcResyncSaid = true;
-                    }
-                    lockstepRcCount = pkt->rc_packet_count;
-                    break;
-                }
-                receiveRc(1);
-            }
-            if ((int32_t)(pkt->rc_packet_count - lockstepRcCount) < 0) {
-                lockstepRcCount = pkt->rc_packet_count;  // a bridge restart: its count starts again
-            }
-        } else {
-            // With no count, drain the RC queue up to a bounded number of packets.
-            for (unsigned i = 0; i < 64 && receiveRc(0); i++) {
-            }
         }
         applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, micros64_real());
 
