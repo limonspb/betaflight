@@ -95,6 +95,7 @@ extern "C" {
     acc_t acc;
     gyro_t gyro;
     attitudeEulerAngles_t attitude;
+    matrix33_t rMat;
 
     PG_REGISTER(rxConfig_t, rxConfig, PG_RX_CONFIG, 0);
     PG_REGISTER(accelerometerConfig_t, accelerometerConfig, PG_ACCELEROMETER_CONFIG, 0);
@@ -1402,5 +1403,131 @@ TEST(pidControllerTest, testTpaSpeedAdvancedMaxSpeedIsDiveSpeed)
     pidProfile->tpa_speed_type = TPA_SPEED_ADVANCED;
     const float diveSpeed = runWingTpaDive();
     EXPECT_NEAR(diveSpeed, pidRuntime.tpaSpeed.maxSpeed, 0.01f * pidRuntime.tpaSpeed.maxSpeed);
+}
+
+static void setWingAcc(float x, float y, float z)
+{
+    acc.dev.acc_1G = 256;
+    acc.dev.acc_1G_rec = 1.0f / 256;
+    acc.accADC.x = x * 256;
+    acc.accADC.y = y * 256;
+    acc.accADC.z = z * 256;
+}
+
+// Attitude as the IMU reports it, in both forms
+static void setWingAttitude(float rollDegrees, float noseDownDegrees)
+{
+    const float roll = DEGREES_TO_RADIANS(rollDegrees);
+    const float pitch = DEGREES_TO_RADIANS(noseDownDegrees);
+    attitude.values.roll = lrintf(rollDegrees * 10.0f);
+    attitude.values.pitch = lrintf(noseDownDegrees * 10.0f);
+    rMat.m[NWU_U][X] = -sinf(pitch);
+    rMat.m[NWU_U][Y] = sinf(roll) * cosf(pitch);
+    rMat.m[NWU_U][Z] = cosf(roll) * cosf(pitch);
+}
+
+static void initWingSpeed(tpaSpeedType_t type)
+{
+    resetTest();
+    sensorsSet(SENSOR_ACC);
+    simulatedFixedWing = true;
+    setWingAttitude(0.0f, 0.0f);
+    setWingAcc(0.0f, 0.0f, 1.0f);
+    pidProfile->tpa_speed_type = type;
+    gyro.targetLooptime = 1000; // 1 kHz
+    pidInit(pidProfile);
+}
+
+static void runWingSpeed(float seconds)
+{
+    const int loops = lrintf(seconds * pidRuntime.pidFrequency);
+    for (int loop = 0; loop < loops; loop++) {
+        pidUpdateTpaFactor(1.0f);
+    }
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dLevelCruise)
+{
+    initWingSpeed(TPA_SPEED_BASIC);
+    simulatedMotorOutputRms = 0.5f;
+    runWingSpeed(30.0f);
+    const float basicSpeed = pidGetWingTpaSpeed();
+    EXPECT_NEAR(pidWingTpaSteadySpeed(0.5f), basicSpeed, 0.01f);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+
+    // Flying level takes an angle of attack, so the nose points above the path by as much as makes 1 g
+    initWingSpeed(TPA_SPEED_BASIC_3D);
+    simulatedMotorOutputRms = 0.5f;
+    const float liftFlow = G_ACCELERATION / (0.3f * basicSpeed);
+    const float angleOfAttack = RADIANS_TO_DEGREES(asinf(liftFlow / basicSpeed));
+    setWingAttitude(0.0f, -angleOfAttack);
+    setWingAcc(sinf(DEGREES_TO_RADIANS(angleOfAttack)), 0.0f, 1.0f);
+    runWingSpeed(30.0f);
+    EXPECT_NEAR(basicSpeed, pidGetWingTpaSpeed(), 0.01f);
+    EXPECT_NEAR(0.0f, pidRuntime.tpaSpeed.velocityLeft, 0.001f);
+    EXPECT_NEAR(-liftFlow, pidRuntime.tpaSpeed.velocityUp, 0.01f);
+
+    // The pitch offset is an angle of attack here, it does not change the cruise speed
+    const float steadySpeed = pidWingTpaSteadySpeed(0.5f);
+    pidProfile->tpa_speed_pitch_offset = 50;
+    pidInit(pidProfile);
+    EXPECT_FLOAT_EQ(steadySpeed, pidWingTpaSteadySpeed(0.5f));
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dCrossflow)
+{
+    initWingSpeed(TPA_SPEED_BASIC_3D);
+    simulatedMotorOutputRms = 0.5f;
+
+    // Pushed to the left, so it slips to the right
+    setWingAcc(0.0f, 0.1f, 1.0f);
+    runWingSpeed(10.0f);
+    const float flowPerG = G_ACCELERATION / (0.3f * pidGetWingTpaSpeed());
+    EXPECT_NEAR(-0.1f * 10.0f * flowPerG, pidRuntime.tpaSpeed.velocityLeft, 0.01f);
+    EXPECT_NEAR(-flowPerG, pidRuntime.tpaSpeed.velocityUp, 0.01f);
+
+    // Pulling 3 g the aircraft moves three times as much towards its belly
+    setWingAcc(0.0f, 0.0f, 3.0f);
+    runWingSpeed(10.0f);
+    EXPECT_NEAR(0.0f, pidRuntime.tpaSpeed.velocityLeft, 0.001f);
+    EXPECT_NEAR(-3.0f * G_ACCELERATION / (0.3f * pidGetWingTpaSpeed()), pidRuntime.tpaSpeed.velocityUp, 0.01f);
+
+    // Without lift only the zero lift angle of attack is left
+    pidProfile->tpa_speed_pitch_offset = -100;
+    pidInit(pidProfile);
+    setWingAcc(0.0f, 0.0f, 0.0f);
+    runWingSpeed(10.0f);
+    EXPECT_NEAR(tanf(DEGREES_TO_RADIANS(10.0f)), pidRuntime.tpaSpeed.velocityUp / pidGetWingTpaSpeed(), 0.01f);
+}
+
+TEST(pidControllerTest, testTpaSpeedBasic3dCrossflowLimitAndReset)
+{
+    initWingSpeed(TPA_SPEED_BASIC_3D);
+
+    // At rest there is no flow, whatever the accelerometer reads
+    setWingAcc(0.0f, 1.0f, 1.0f);
+    runWingSpeed(1.0f);
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaSpeed());
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+
+    simulatedMotorOutputRms = 0.5f;
+    setWingAcc(0.0f, 16.0f, -16.0f);
+    runWingSpeed(10.0f);
+    EXPECT_GT(pidGetWingTpaSpeed(), 1.0f);
+    EXPECT_NEAR(-0.5f * pidGetWingTpaSpeed(), pidRuntime.tpaSpeed.velocityLeft, 0.05f);
+    EXPECT_NEAR(0.5f * pidGetWingTpaSpeed(), pidRuntime.tpaSpeed.velocityUp, 0.05f);
+
+    pidResetTpaSpeed();
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaSpeed());
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
+
+    // Without an accelerometer the motion is taken along the nose
+    sensorsClear(SENSOR_ACC);
+    runWingSpeed(30.0f);
+    EXPECT_NEAR(pidWingTpaSteadySpeed(0.5f), pidGetWingTpaSpeed(), 0.01f);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityLeft);
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
 }
 #endif

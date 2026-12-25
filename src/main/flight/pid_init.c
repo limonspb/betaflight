@@ -57,6 +57,10 @@
 
 #define ATTITUDE_CUTOFF_HZ 50
 
+#ifdef USE_WING
+#define WING_FLOW_FILTER_DELAY_S 0.1f // smooths vibration and gusts out of the flow direction
+#endif
+
 static void pidSetTargetLooptime(uint32_t pidLooptime)
 {
     targetPidLooptime = pidLooptime;
@@ -80,6 +84,17 @@ static void tpaSpeedBasicInit(const pidProfile_t *pidProfile)
     // full throttle nose down terminal speed, where thrust + gravity = drag
     pidRuntime.tpaSpeed.maxSpeed = sqrtf(massDragRatio * (pidRuntime.tpaSpeed.twr + 1.0f) * G_ACCELERATION);
     pidRuntime.tpaSpeed.inversePropMaxSpeed = 0.0f;
+}
+
+static void tpaSpeedBasic3dInit(const pidProfile_t *pidProfile)
+{
+    tpaSpeedBasicInit(pidProfile);
+
+    pidRuntime.tpaSpeed.crossflowPerG = G_ACCELERATION / (pidProfile->tpa_speed_basic_lift / 1000.0f);
+    // here the offset is part of the flow direction, so it must not add gravity along the nose as well
+    pidRuntime.tpaSpeed.zeroLiftAngle = pidRuntime.tpaSpeed.pitchOffset;
+    pidRuntime.tpaSpeed.pitchOffset = 0.0f;
+    pidRuntime.tpaSpeed.crossflowFilterGain = pt1FilterGainFromDelay(WING_FLOW_FILTER_DELAY_S, pidRuntime.dT);
 }
 
 static void tpaSpeedAdvancedInit(const pidProfile_t *pidProfile)
@@ -111,7 +126,7 @@ static void tpaSpeedAdvancedInit(const pidProfile_t *pidProfile)
 
 static void tpaSpeedInit(const pidProfile_t *pidProfile)
 {
-    pidRuntime.tpaSpeed.speed = 0.0f;
+    pidResetTpaSpeed();
     pidRuntime.tpaSpeed.maxVoltage = pidProfile->tpa_speed_max_voltage / 100.0f;
     pidRuntime.tpaSpeed.pitchOffset = pidProfile->tpa_speed_pitch_offset * M_PIf / 10.0f / 180.0f;
     pidRuntime.tpaSpeed.refSpeed = pidProfile->speed_curve_vref;
@@ -126,6 +141,9 @@ static void tpaSpeedInit(const pidProfile_t *pidProfile)
         break;
     case TPA_SPEED_PITOT:
         pidRuntime.tpaSpeed.maxSpeed = pidProfile->tpa_max_pitot_speed;
+        break;
+    case TPA_SPEED_BASIC_3D:
+        tpaSpeedBasic3dInit(pidProfile);
         break;
     default:
         break;

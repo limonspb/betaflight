@@ -133,7 +133,13 @@ PG_RESET_TEMPLATE(pidConfig_t, pidConfig,
 #define CHIRP_SETTLE_TIME_US 750000 // 750 ms
 #endif // USE_CHIRP
 
-PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfile_t, PID_PROFILE_COUNT, pidProfiles, PG_PID_PROFILE, 13);
+#ifdef USE_WING
+#define WING_FLOW_SIDE_RATIO        10.0f   // sideways flow over vertical flow for the same force
+#define WING_FLOW_MIN_SPEED         5.0f    // m/s, slower than this the forces say little about the flow
+#define WING_FLOW_MAX_CROSSFLOW     0.5f    // of the speed, 30 degrees
+#endif // USE_WING
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfile_t, PID_PROFILE_COUNT, pidProfiles, PG_PID_PROFILE, 14);
 
 void resetPidProfile(pidProfile_t *pidProfile)
 {
@@ -278,6 +284,7 @@ void resetPidProfile(pidProfile_t *pidProfile)
         .chirp_frequency_end_deci_hz = 6000,
         .chirp_time_seconds = 20,
         .chirp_repeat = 1,
+        .tpa_speed_basic_lift = 300,
     );
 }
 
@@ -347,22 +354,55 @@ static float calcWingThrottle(void)
     return getMotorOutputRms() * wingBatteryThrottleFactor();
 }
 
-static float calcWingAcceleration(float throttle, float pitchAngleRadians)
+// gravityShare is the part of gravity along the motion, 1 straight down
+static float calcWingAcceleration(float throttle, float gravityShare)
 {
     const tpaSpeedParams_t *tpa = &pidRuntime.tpaSpeed;
 
     const float thrust = (throttle * throttle - throttle * tpa->speed * tpa->inversePropMaxSpeed) * tpa->twr * G_ACCELERATION;
     const float drag = tpa->speed * tpa->speed * tpa->dragMassRatio;
-    const float gravity = G_ACCELERATION * sin_approx(pitchAngleRadians);
+    const float gravity = G_ACCELERATION * gravityShare;
 
     return thrust - drag + gravity;
+}
+
+// The BASIC model with gravity taken along the motion instead of along the nose. Where the aircraft moves
+// comes from the accelerometer: lift is proportional to airspeed times vertical flow, and side force to
+// airspeed times sideways flow.
+static void updateWingSpeed3d(float throttle)
+{
+    tpaSpeedParams_t *tpa = &pidRuntime.tpaSpeed;
+
+    const float velocityForward = sqrtf(fmaxf(sq(tpa->speed) - sq(tpa->velocityLeft) - sq(tpa->velocityUp), 0.0f));
+
+    // the up row of rMat is earth-up in body axes; at standstill the motion is taken along the nose
+    float gravityShare = -rMat.m[NWU_U][X];
+    if (tpa->speed > 0.0f) {
+        gravityShare = -(rMat.m[NWU_U][X] * velocityForward + rMat.m[NWU_U][Y] * tpa->velocityLeft + rMat.m[NWU_U][Z] * tpa->velocityUp) / tpa->speed;
+    }
+    tpa->speed = fmaxf(tpa->speed + calcWingAcceleration(throttle, gravityShare) * pidRuntime.dT, 0.0f);
+
+    if (!sensors(SENSOR_ACC)) {
+        return;
+    }
+
+    // the air pushes against the motion through it, hence the minus
+    const float flowPerG = tpa->crossflowPerG / fmaxf(tpa->speed, WING_FLOW_MIN_SPEED);
+    const float maxCrossflow = WING_FLOW_MAX_CROSSFLOW * tpa->speed;
+    const float left = constrainf(-acc.accADC.y * acc.dev.acc_1G_rec * flowPerG * WING_FLOW_SIDE_RATIO, -maxCrossflow, maxCrossflow);
+    const float up = constrainf(-acc.accADC.z * acc.dev.acc_1G_rec * flowPerG - tpa->zeroLiftAngle * velocityForward, -maxCrossflow, maxCrossflow);
+
+    // limited again after the filter, as the limit moves with the speed
+    tpa->velocityLeft = constrainf(tpa->velocityLeft + tpa->crossflowFilterGain * (left - tpa->velocityLeft), -maxCrossflow, maxCrossflow);
+    tpa->velocityUp = constrainf(tpa->velocityUp + tpa->crossflowFilterGain * (up - tpa->velocityUp), -maxCrossflow, maxCrossflow);
 }
 
 static float calcWingTpaArgument(void)
 {
     float tpaArgument = 1.0f;
     if (pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_BASIC ||
-        pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_ADVANCED) {
+        pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_ADVANCED ||
+        pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_BASIC_3D) {
         const float t = calcWingThrottle();
         const float pitchRadians = DECIDEGREES_TO_RADIANS(attitude.values.pitch);
         const float rollRadians = DECIDEGREES_TO_RADIANS(attitude.values.roll);
@@ -371,15 +411,19 @@ static float calcWingTpaArgument(void)
         DEBUG_SET(DEBUG_TPA, 2, lrintf(attitude.values.pitch));  //!< Attitude Pitch [unit:0.1deg]
         DEBUG_SET(DEBUG_TPA, 3, lrintf(t * 1000.0f));            //!< Wing Throttle [unit:0.001]
 
-        // pitchRadians is always -90 to 90 degrees. The bigger the ABS(pitch) the less portion of pitchOffset is needed.
-        // If ABS(roll) > 90 degrees - flying inverted, then negative portion of pitchOffset is needed.
-        // If ABS(roll) ~ 90 degrees - flying sideways, no pitchOffset is applied.
-        const float correctedPitchAnge = pitchRadians + cos_approx(pitchRadians) * cos_approx(rollRadians) * pidRuntime.tpaSpeed.pitchOffset;
+        if (pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_BASIC_3D) {
+            updateWingSpeed3d(t);
+        } else {
+            // pitchRadians is always -90 to 90 degrees. The bigger the ABS(pitch) the less portion of pitchOffset is needed.
+            // If ABS(roll) > 90 degrees - flying inverted, then negative portion of pitchOffset is needed.
+            // If ABS(roll) ~ 90 degrees - flying sideways, no pitchOffset is applied.
+            const float correctedPitchAnge = pitchRadians + cos_approx(pitchRadians) * cos_approx(rollRadians) * pidRuntime.tpaSpeed.pitchOffset;
 
-        const float a = calcWingAcceleration(t, correctedPitchAnge);
+            const float a = calcWingAcceleration(t, sin_approx(correctedPitchAnge));
 
-        pidRuntime.tpaSpeed.speed += a * pidRuntime.dT;
-        pidRuntime.tpaSpeed.speed = MAX(0.0f, pidRuntime.tpaSpeed.speed);
+            pidRuntime.tpaSpeed.speed += a * pidRuntime.dT;
+            pidRuntime.tpaSpeed.speed = MAX(0.0f, pidRuntime.tpaSpeed.speed);
+        }
         tpaArgument = constrainf(pidRuntime.tpaSpeed.speed / pidRuntime.tpaSpeed.maxSpeed, 0.0f, 1.0f);
     } else if (pidRuntime.tpaSpeed.tpaSpeedType == TPA_SPEED_PITOT) {
 #ifdef USE_PITOT
@@ -398,6 +442,8 @@ static float calcWingTpaArgument(void)
 
     DEBUG_SET(DEBUG_TPA, 4, lrintf(pidRuntime.tpaSpeed.speed * 10.0f));  //!< Estimated Airspeed [unit:0.1m/s]
     DEBUG_SET(DEBUG_TPA, 5, lrintf(tpaArgument * 1000.0f));              //!< TPA Argument [unit:0.001]
+    DEBUG_SET(DEBUG_TPA, 6, lrintf(pidRuntime.tpaSpeed.velocityLeft * 10.0f));  //!< Estimated Airspeed Sideways (body axes, left positive) [unit:0.1m/s]
+    DEBUG_SET(DEBUG_TPA, 7, lrintf(pidRuntime.tpaSpeed.velocityUp * 10.0f));    //!< Estimated Airspeed Vertical (body axes, up positive) [unit:0.1m/s]
 
     return tpaArgument;
 }
@@ -1826,6 +1872,8 @@ void pidSetItermReset(bool enabled)
 void pidResetTpaSpeed(void)
 {
     pidRuntime.tpaSpeed.speed = 0.0f;
+    pidRuntime.tpaSpeed.velocityLeft = 0.0f;
+    pidRuntime.tpaSpeed.velocityUp = 0.0f;
 }
 
 float pidGetWingTpaSpeed(void)

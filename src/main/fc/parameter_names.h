@@ -72,6 +72,7 @@
 #define PARAM_NAME_TPA_SPEED_TYPE "tpa_speed_type"
 #define PARAM_NAME_TPA_SPEED_BASIC_DELAY "tpa_speed_basic_delay"
 #define PARAM_NAME_TPA_SPEED_BASIC_GRAVITY "tpa_speed_basic_gravity"
+#define PARAM_NAME_TPA_SPEED_BASIC_LIFT "tpa_speed_basic_lift"
 #define PARAM_NAME_TPA_SPEED_ADV_PROP_PITCH "tpa_speed_adv_prop_pitch"
 #define PARAM_NAME_TPA_SPEED_ADV_MASS "tpa_speed_adv_mass"
 #define PARAM_NAME_TPA_SPEED_ADV_DRAG_K "tpa_speed_adv_drag_k"

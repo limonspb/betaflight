@@ -205,6 +205,7 @@ typedef enum tpaSpeedType_e {
     TPA_SPEED_BASIC,
     TPA_SPEED_ADVANCED,
     TPA_SPEED_PITOT,
+    TPA_SPEED_BASIC_3D,
 } tpaSpeedType_t;
 
 typedef enum {
@@ -331,14 +332,14 @@ typedef struct pidProfile_s {
     uint16_t tpa_curve_pid_thr100;          // For wings: PIDs multiplier at full speed
     int8_t tpa_curve_expo;                  // For wings: how fast PIDs do transition as speed grows
     uint8_t tpa_speed_type;             // For wings: relative air speed estimation model type
-    uint16_t tpa_speed_basic_delay;     // For wings when tpa_speed_type = BASIC: delay of air speed estimation from throttle in milliseconds (time of reaching 50% of terminal speed in horizontal flight at full throttle)
-    uint16_t tpa_speed_basic_gravity;   // For wings when tpa_speed_type = BASIC: gravity effect on air speed estimation in percents
+    uint16_t tpa_speed_basic_delay;     // For wings when tpa_speed_type = BASIC or BASIC_3D: delay of air speed estimation from throttle in milliseconds (time of reaching 50% of terminal speed in horizontal flight at full throttle)
+    uint16_t tpa_speed_basic_gravity;   // For wings when tpa_speed_type = BASIC or BASIC_3D: gravity effect on air speed estimation in percents
     uint16_t tpa_speed_adv_prop_pitch;  // For wings when tpa_speed_type = ADVANCED: prop pitch in inches * 100
     uint16_t tpa_speed_adv_mass;        // For wings when tpa_speed_type = ADVANCED: craft mass in grams
     uint16_t tpa_speed_adv_drag_k;      // For wings when tpa_speed_type = ADVANCED: craft drag coefficient
     uint16_t tpa_speed_adv_thrust;      // For wings when tpa_speed_type = ADVANCED: stationary thrust in grams
     uint16_t tpa_speed_max_voltage;     // For wings: theoretical max voltage; used for throttle scailing with voltage for air speed estimation
-    int16_t tpa_speed_pitch_offset;     // For wings: pitch offset in degrees*10 for craft speed estimation
+    int16_t tpa_speed_pitch_offset;     // For wings: pitch offset in degrees*10 for craft speed estimation; when tpa_speed_type = BASIC_3D: angle of attack without lift, positive when the air comes from below the nose
     uint8_t tpa_max_pitot_speed;        // For wings: maximal wings speed m/s by pitot sensor for TPA_SPEED_PITOT tpa_speed_type settings
     uint8_t yaw_type;                   // For wings: type of yaw (rudder or differential thrust)
     int16_t angle_pitch_offset;         // For wings: pitch offset for angle modes; in decidegrees; positive values tilting the wing down
@@ -356,6 +357,8 @@ typedef struct pidProfile_s {
     uint16_t chirp_frequency_end_deci_hz;   // end frequency in units of 0.1 hz
     uint8_t chirp_time_seconds;             // excitation time
     uint8_t chirp_repeat;                   // number of repeats per axis
+
+    uint16_t tpa_speed_basic_lift;          // For wings when tpa_speed_type = BASIC_3D: lift in m/s^2 per m/s of airspeed and m/s of vertical flow, * 1000
 } pidProfile_t;
 
 PG_DECLARE_ARRAY(pidProfile_t, PID_PROFILE_COUNT, pidProfiles);
@@ -403,6 +406,11 @@ typedef struct tpaSpeedParams_s {
     float inversePropMaxSpeed;
     float twr;
     float speed;
+    float velocityLeft;         // BASIC_3D: sideways part of speed in body axes, m/s, left positive
+    float velocityUp;           // BASIC_3D: vertical part of speed in body axes, m/s, up positive
+    float crossflowPerG;        // BASIC_3D: vertical flow times airspeed that makes 1 g of lift, m^2/s^2
+    float zeroLiftAngle;        // BASIC_3D: angle of attack without lift, radians
+    float crossflowFilterGain;
     float maxVoltage;
     float pitchOffset;
     float refSpeed;
