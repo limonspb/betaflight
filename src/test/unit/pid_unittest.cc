@@ -1438,6 +1438,7 @@ static void initWingTpaCruise(tpaSpeedType_t type, int16_t pitchOffset = 0)
     pidProfile->tpa_speed_pitch_offset = pitchOffset;
     gyro.targetLooptime = 1000; // 1 kHz
     pidInit(pidProfile);
+    pidResetTpaSpeed();
 }
 
 static float runWingTpaSpeed(float seconds)
@@ -1622,5 +1623,27 @@ TEST(pidControllerTest, testTpaSpeedBasic3dStaysBoundedWithExtremeSettings)
             }
         }
     }
+}
+
+TEST(pidControllerTest, testTpaSpeedIsKeptWhenReinitialised)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    const float speed = runWingTpaSpeed(30.0f);
+    const float velocityUp = pidRuntime.tpaSpeed.velocityUp;
+
+    pidInitConfig(pidProfile);
+    EXPECT_FLOAT_EQ(speed, pidGetWingTpaSpeed());
+    EXPECT_FLOAT_EQ(velocityUp, pidRuntime.tpaSpeed.velocityUp);
+}
+
+TEST(pidControllerTest, testTpaSpeedRestartsWhenTypeChanges)
+{
+    initWingTpaCruise(TPA_SPEED_BASIC_3D);
+    runWingTpaSpeed(30.0f);
+
+    pidProfile->tpa_speed_type = TPA_SPEED_BASIC;
+    pidInitConfig(pidProfile);
+    EXPECT_FLOAT_EQ(0.0f, pidGetWingTpaSpeed());
+    EXPECT_FLOAT_EQ(0.0f, pidRuntime.tpaSpeed.velocityUp);
 }
 #endif
