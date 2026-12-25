@@ -20,89 +20,265 @@
  */
 
 #include "platform.h"
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <dirent.h>
-#include <common/maths.h>
+
+#include "blackbox_virtual.h"
+#include "common/maths.h"
 
 #define LOGFILE_PREFIX "LOG"
 #define LOGFILE_SUFFIX "BFL"
 #define NAME_BUFFER_LENGTH 13   //file name template: LOG00001.BFL, 13 = 12 symbols + \0
 
-static FILE *blackboxVirtualFile = NULL;
-static int32_t largestLogFileNumber = 0;
+// One producer (the flight loop) and one file writer. The producer can
+// fill its free space without taking the mutex for every byte.
+static uint8_t buffer[1024 * 1024];
+static size_t writePos;
+static size_t staged;    // Bytes the producer has not yet published.
+static size_t freeSpace; // Lower bound until the next flush.
+static bool logging;
+static pthread_t writer;
+static bool started;
 
-bool blackboxVirtualOpen(void)
+// The mutex protects these fields. Never hold it during file I/O.
+// queued includes the bytes in fwrite until fflush succeeds.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static size_t queued;
+static int32_t logNumber;
+static bool stopping;
+static enum {
+    LOG_IDLE,
+    LOG_OPENING,
+    LOG_READY,
+    LOG_CLOSING,
+    LOG_OVERFLOW,
+    LOG_FAILED,
+} state;
+
+static FILE *openLog(int32_t *number)
 {
     DIR *dir = opendir(".");
     if (!dir) {
-        return false; // Failed to open directory
+        perror("Blackbox directory");
+        return NULL;
     }
 
+    errno = 0;
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL) {
-        if (strlen(entry->d_name) == NAME_BUFFER_LENGTH - 1
-            && strncmp(entry->d_name, LOGFILE_PREFIX, strlen(LOGFILE_PREFIX)) == 0
-            && strncmp(entry->d_name + 9, LOGFILE_SUFFIX, strlen(LOGFILE_SUFFIX)) == 0) {
-
-            char logSequenceNumberString[6];
-            memcpy(logSequenceNumberString, entry->d_name + 3, 5);
-            logSequenceNumberString[5] = '\0';
-            largestLogFileNumber = MAX((int32_t)atoi(logSequenceNumberString), largestLogFileNumber);
+        const char *name = entry->d_name;
+        if (strncmp(name, LOGFILE_PREFIX, 3) == 0 && strspn(name + 3, "0123456789") == 5
+            && strcmp(name + 8, "." LOGFILE_SUFFIX) == 0) {
+            *number = MAX(*number, (int32_t)atoi(name + 3));
         }
     }
+    const int error = errno;
     closedir(dir);
-    return true;
-}
-
-void blackboxVirtualPutChar(uint8_t value)
-{
-    if (blackboxVirtualFile != NULL) {
-        fputc(value, blackboxVirtualFile);
+    if (error) {
+        fprintf(stderr, "Blackbox directory: %s\n", strerror(error));
+        return NULL;
     }
-}
 
-void blackboxVirtualWrite(const uint8_t *buffer, uint32_t len)
-{
-    if (blackboxVirtualFile != NULL) {
-        fwrite(buffer, len, 1, blackboxVirtualFile);
+    char filename[NAME_BUFFER_LENGTH];
+    if (*number == INT32_MAX) {
+        fprintf(stderr, "Blackbox log number exhausted\n");
+        return NULL;
     }
+    (*number)++;
+    snprintf(filename, sizeof(filename), LOGFILE_PREFIX "%05u." LOGFILE_SUFFIX, (unsigned)*number % 100000);
+    FILE *file = fopen(filename, "wbx");
+    if (!file) {
+        perror(filename);
+    }
+    return file;
 }
 
-bool blackboxVirtualFlush(void)
+static void *writeLogs(void *arg)
 {
-    if (blackboxVirtualFile != NULL) {
-        fflush(blackboxVirtualFile);
-        return true;
-    } else {
+    UNUSED(arg);
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        while (state == LOG_IDLE && !stopping) {
+            pthread_cond_wait(&changed, &lock);
+        }
+        if (stopping) {
+            break;
+        }
+
+        int32_t number = logNumber;
+        pthread_mutex_unlock(&lock);
+        FILE *file = openLog(&number);
+        pthread_mutex_lock(&lock);
+        if (!file) {
+            state = LOG_FAILED;
+            break;
+        }
+        logNumber = number;
+        // Disarm can request a close while the file is still opening.
+        if (state == LOG_OPENING) {
+            state = LOG_READY;
+        }
+
+        size_t readPos = 0;
+        while (queued || state == LOG_READY) {
+            if (!queued) {
+                pthread_cond_wait(&changed, &lock);
+                continue;
+            }
+            const size_t count = MIN(queued, sizeof(buffer) - readPos);
+            pthread_mutex_unlock(&lock);
+            const bool ok = fwrite(buffer + readPos, 1, count, file) == count && fflush(file) == 0 && !ferror(file);
+            if (!ok) {
+                perror("Blackbox write");
+            }
+            pthread_mutex_lock(&lock);
+            if (!ok) {
+                state = LOG_FAILED;
+                break;
+            }
+            readPos = (readPos + count) % sizeof(buffer);
+            queued -= count;
+        }
+
+        const bool overflow = state == LOG_OVERFLOW;
+        pthread_mutex_unlock(&lock);
+        if (overflow) {
+            fprintf(stderr, "Blackbox queue full, log incomplete\n");
+        }
+        const bool closed = fclose(file) == 0;
+        if (!closed) {
+            perror("Blackbox close");
+        }
+        pthread_mutex_lock(&lock);
+        if (!closed || state == LOG_FAILED || overflow) {
+            state = LOG_FAILED;
+            break;
+        }
+        state = LOG_IDLE;
+    }
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+
+static void stopWriter(void)
+{
+    blackboxVirtualClose();
+    pthread_mutex_lock(&lock);
+    stopping = true;
+    pthread_cond_signal(&changed);
+    pthread_mutex_unlock(&lock);
+    pthread_join(writer, NULL);
+}
+
+bool blackboxVirtualOpen(void)
+{
+    if (!blackboxVirtualIsWorking()) {
         return false;
     }
+    if (!started) {
+        const int error = pthread_create(&writer, NULL, writeLogs, NULL);
+        if (error) {
+            state = LOG_FAILED;
+            fprintf(stderr, "Blackbox thread: %s\n", strerror(error));
+            return false;
+        }
+        if (atexit(stopWriter) != 0) {
+            stopWriter();
+            state = LOG_FAILED;
+            fprintf(stderr, "Blackbox cannot register exit handler\n");
+            return false;
+        }
+        started = true;
+    }
+    return true;
 }
 
 bool blackboxVirtualBeginLog(void)
 {
-    if (blackboxVirtualFile != NULL) {
+    if (!started || logging) {
         return false;
     }
-    char filename[NAME_BUFFER_LENGTH];
-    snprintf(filename, NAME_BUFFER_LENGTH, "%s%05u.%s", LOGFILE_PREFIX, (largestLogFileNumber + 1) % 100000, LOGFILE_SUFFIX);
-    blackboxVirtualFile = fopen(filename, "wb");
-    if (blackboxVirtualFile != NULL) {
-        largestLogFileNumber++;
+    pthread_mutex_lock(&lock);
+    if (state == LOG_IDLE) {
+        state = LOG_OPENING;
+        pthread_cond_signal(&changed);
+    } else if (state == LOG_READY) {
+        writePos = 0;
+        staged = 0;
+        freeSpace = sizeof(buffer);
+        logging = true;
     }
-    return blackboxVirtualFile != NULL;
+    pthread_mutex_unlock(&lock);
+    return logging;
+}
+
+bool blackboxVirtualFlush(void)
+{
+    pthread_mutex_lock(&lock);
+    if (logging && staged) {
+        queued += staged;
+        staged = 0;
+        pthread_cond_signal(&changed);
+    }
+    freeSpace = sizeof(buffer) - queued;
+    const bool complete = state == LOG_IDLE || (state == LOG_READY && !queued);
+    pthread_mutex_unlock(&lock);
+    return complete;
+}
+
+void blackboxVirtualWrite(const uint8_t *data, uint32_t len)
+{
+    while (logging && len) {
+        if (!freeSpace) {
+            blackboxVirtualFlush();
+            if (!freeSpace) {
+                // The flight loop cannot wait for disk space. Stop this log
+                // instead of silently dropping frames and resuming later.
+                pthread_mutex_lock(&lock);
+                if (state == LOG_READY) {
+                    state = LOG_OVERFLOW;
+                }
+                pthread_cond_signal(&changed);
+                pthread_mutex_unlock(&lock);
+                logging = false;
+                return;
+            }
+        }
+        const size_t count = MIN(len, MIN(freeSpace, sizeof(buffer) - writePos));
+        memcpy(buffer + writePos, data, count);
+        writePos = (writePos + count) % sizeof(buffer);
+        freeSpace -= count;
+        staged += count;
+        data += count;
+        len -= count;
+    }
+}
+
+void blackboxVirtualPutChar(uint8_t value)
+{
+    blackboxVirtualWrite(&value, 1);
 }
 
 bool blackboxVirtualEndLog(void)
 {
-    if (blackboxVirtualFile != NULL) {
-        fclose(blackboxVirtualFile);
-        blackboxVirtualFile = NULL;
+    blackboxVirtualFlush();
+    logging = false;
+    pthread_mutex_lock(&lock);
+    if (state == LOG_READY || state == LOG_OPENING) {
+        state = LOG_CLOSING;
+        pthread_cond_signal(&changed);
     }
-    return true;
+    // End acknowledges the request. Flush reports completion after fclose.
+    const bool accepted = state == LOG_IDLE || state == LOG_CLOSING;
+    pthread_mutex_unlock(&lock);
+    return accepted;
 }
 
 void blackboxVirtualClose(void)
@@ -110,7 +286,18 @@ void blackboxVirtualClose(void)
     blackboxVirtualEndLog();
 }
 
+bool blackboxVirtualIsWorking(void)
+{
+    pthread_mutex_lock(&lock);
+    const bool working = state != LOG_FAILED && state != LOG_OVERFLOW;
+    pthread_mutex_unlock(&lock);
+    return working;
+}
+
 int32_t blackboxVirtualLogFileNumber(void)
 {
-    return largestLogFileNumber;
+    pthread_mutex_lock(&lock);
+    const int32_t number = logNumber;
+    pthread_mutex_unlock(&lock);
+    return number;
 }
