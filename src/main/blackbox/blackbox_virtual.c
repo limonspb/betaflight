@@ -19,7 +19,11 @@
  * If not, see <http://www.gnu.org/licenses/>.
  */
 
+// The log files are written by a thread of their own: opening a file or a write can take tens of milliseconds, and the
+// main loop must not wait for the disk. The main loop queues what it logs and goes on.
+
 #include "platform.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -32,14 +36,77 @@
 #define LOGFILE_SUFFIX "BFL"
 #define NAME_BUFFER_LENGTH 13   //file name template: LOG00001.BFL, 13 = 12 symbols + \0
 
-static FILE *blackboxVirtualFile = NULL;
-static int32_t largestLogFileNumber = 0;
+#define STAGED_BYTES 4096
+#define QUEUE_MAX_BYTES (64 * 1024 * 1024)  // a queue this long makes the main loop wait for the disk: nothing is lost
 
-bool blackboxVirtualOpen(void)
+typedef enum {
+    LOG_BEGIN,
+    LOG_DATA,
+    LOG_END,
+} logItemType_e;
+
+typedef struct logItem_s {
+    struct logItem_s *next;
+    logItemType_e type;
+    size_t length;
+    uint8_t data[];
+} logItem_t;
+
+// Main loop only
+static bool logOpen = false;
+static uint8_t staged[STAGED_BYTES];
+static size_t stagedLength = 0;
+
+// Shared, under queueLock
+static pthread_mutex_t queueLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t queueChanged = PTHREAD_COND_INITIALIZER;
+static logItem_t *queueHead = NULL;
+static logItem_t **queueTail = &queueHead;
+static size_t queueBytes = 0;
+static bool writerStop = false;
+
+static pthread_t writer;
+static bool writerStarted = false;
+static int32_t largestLogFileNumber = 0;    // written by the writer thread
+
+static void queueItem(logItemType_e type, const uint8_t *data, size_t length)
 {
+    logItem_t *item = malloc(sizeof(*item) + length);
+    if (!item) {
+        return;
+    }
+    item->next = NULL;
+    item->type = type;
+    item->length = length;
+    if (length) {
+        memcpy(item->data, data, length);
+    }
+
+    pthread_mutex_lock(&queueLock);
+    while (queueBytes > QUEUE_MAX_BYTES) {
+        pthread_cond_wait(&queueChanged, &queueLock);
+    }
+    *queueTail = item;
+    queueTail = &item->next;
+    queueBytes += length;
+    pthread_cond_broadcast(&queueChanged);
+    pthread_mutex_unlock(&queueLock);
+}
+
+static void queueStaged(void)
+{
+    if (stagedLength) {
+        queueItem(LOG_DATA, staged, stagedLength);
+        stagedLength = 0;
+    }
+}
+
+static int32_t findLargestLogFileNumber(void)
+{
+    int32_t largest = 0;
     DIR *dir = opendir(".");
     if (!dir) {
-        return false; // Failed to open directory
+        return largest;
     }
 
     struct dirent *entry;
@@ -51,56 +118,141 @@ bool blackboxVirtualOpen(void)
             char logSequenceNumberString[6];
             memcpy(logSequenceNumberString, entry->d_name + 3, 5);
             logSequenceNumberString[5] = '\0';
-            largestLogFileNumber = MAX((int32_t)atoi(logSequenceNumberString), largestLogFileNumber);
+            largest = MAX((int32_t)atoi(logSequenceNumberString), largest);
         }
     }
     closedir(dir);
-    return true;
+    return largest;
 }
 
-void blackboxVirtualPutChar(uint8_t value)
+static FILE *createLogFile(void)
 {
-    if (blackboxVirtualFile != NULL) {
-        fputc(value, blackboxVirtualFile);
+    // Numbers go on from the highest one, also when its file has been moved away since
+    const int32_t number = MAX(findLargestLogFileNumber(), largestLogFileNumber) + 1;
+    char filename[NAME_BUFFER_LENGTH];
+    snprintf(filename, NAME_BUFFER_LENGTH, "%s%05u.%s", LOGFILE_PREFIX, (unsigned)number % 100000, LOGFILE_SUFFIX);
+    FILE *file = fopen(filename, "wb");
+    if (file) {
+        __atomic_store_n(&largestLogFileNumber, number, __ATOMIC_RELAXED);
+    } else {
+        fprintf(stderr, "[blackbox] cannot create %s: this log is lost\n", filename);
     }
+    return file;
+}
+
+static void *writerThread(void *arg)
+{
+    UNUSED(arg);
+    FILE *file = NULL;
+
+    pthread_mutex_lock(&queueLock);
+    while (true) {
+        while (!queueHead && !writerStop) {
+            pthread_cond_wait(&queueChanged, &queueLock);
+        }
+        logItem_t *item = queueHead;
+        if (!item) {
+            break;  // stopped, and everything is written
+        }
+        queueHead = NULL;
+        queueTail = &queueHead;
+        queueBytes = 0;
+        pthread_cond_broadcast(&queueChanged);
+        pthread_mutex_unlock(&queueLock);
+
+        while (item) {
+            if (file && item->type != LOG_DATA) {
+                fclose(file);
+                file = NULL;
+            }
+            if (item->type == LOG_BEGIN) {
+                file = createLogFile();
+            } else if (item->type == LOG_DATA && file) {
+                fwrite(item->data, item->length, 1, file);
+            }
+            logItem_t *next = item->next;
+            free(item);
+            item = next;
+        }
+        if (file) {
+            fflush(file);
+        }
+        pthread_mutex_lock(&queueLock);
+    }
+    pthread_mutex_unlock(&queueLock);
+
+    if (file) {
+        fclose(file);
+    }
+    return NULL;
+}
+
+// At exit: the rest of the queue goes to the file
+static void stopWriter(void)
+{
+    queueStaged();
+    pthread_mutex_lock(&queueLock);
+    writerStop = true;
+    pthread_cond_broadcast(&queueChanged);
+    pthread_mutex_unlock(&queueLock);
+    pthread_join(writer, NULL);
+}
+
+bool blackboxVirtualOpen(void)
+{
+    if (!writerStarted && pthread_create(&writer, NULL, writerThread, NULL) == 0) {
+        writerStarted = true;
+        atexit(stopWriter);
+    }
+    return writerStarted;
 }
 
 void blackboxVirtualWrite(const uint8_t *buffer, uint32_t len)
 {
-    if (blackboxVirtualFile != NULL) {
-        fwrite(buffer, len, 1, blackboxVirtualFile);
+    if (!logOpen) {
+        return;
     }
+    while (len) {
+        const size_t part = MIN(len, STAGED_BYTES - stagedLength);
+        memcpy(staged + stagedLength, buffer, part);
+        stagedLength += part;
+        buffer += part;
+        len -= part;
+        if (stagedLength == STAGED_BYTES) {
+            queueStaged();
+        }
+    }
+}
+
+void blackboxVirtualPutChar(uint8_t value)
+{
+    blackboxVirtualWrite(&value, 1);
 }
 
 bool blackboxVirtualFlush(void)
 {
-    if (blackboxVirtualFile != NULL) {
-        fflush(blackboxVirtualFile);
-        return true;
-    } else {
-        return false;
+    if (logOpen) {
+        queueStaged();
     }
+    return logOpen;
 }
 
 bool blackboxVirtualBeginLog(void)
 {
-    if (blackboxVirtualFile != NULL) {
+    if (logOpen || !writerStarted) {
         return false;
     }
-    char filename[NAME_BUFFER_LENGTH];
-    snprintf(filename, NAME_BUFFER_LENGTH, "%s%05u.%s", LOGFILE_PREFIX, (largestLogFileNumber + 1) % 100000, LOGFILE_SUFFIX);
-    blackboxVirtualFile = fopen(filename, "wb");
-    if (blackboxVirtualFile != NULL) {
-        largestLogFileNumber++;
-    }
-    return blackboxVirtualFile != NULL;
+    queueItem(LOG_BEGIN, NULL, 0);
+    logOpen = true;
+    return true;
 }
 
 bool blackboxVirtualEndLog(void)
 {
-    if (blackboxVirtualFile != NULL) {
-        fclose(blackboxVirtualFile);
-        blackboxVirtualFile = NULL;
+    if (logOpen) {
+        queueStaged();
+        queueItem(LOG_END, NULL, 0);
+        logOpen = false;
     }
     return true;
 }
@@ -112,5 +264,5 @@ void blackboxVirtualClose(void)
 
 int32_t blackboxVirtualLogFileNumber(void)
 {
-    return largestLogFileNumber;
+    return __atomic_load_n(&largestLogFileNumber, __ATOMIC_RELAXED);
 }
