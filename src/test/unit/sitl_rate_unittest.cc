@@ -387,12 +387,18 @@ TEST(SitlLockstepUnittest, PausedPacketsHoldTheClock)
     const uint64_t targetNs = lockstep.targetNs;
 
     // Paused with the timestamps running: no time
-    sitlLockstepHold(&lockstep, 5.002);
-    sitlLockstepHold(&lockstep, 5.5);
+    EXPECT_TRUE(sitlLockstepHold(&lockstep, 5.002));
+    EXPECT_TRUE(sitlLockstepHold(&lockstep, 5.5));
+    EXPECT_FALSE(sitlLockstepHold(&lockstep, 5.1));  // delayed packet
     EXPECT_EQ(targetNs, lockstep.targetNs);
-    // and the first step after counts from the last paused one
+    // Resume from the newest paused timestamp.
     EXPECT_EQ(SITL_LOCKSTEP_STEP, sitlLockstepUpdate(&lockstep, 5.501, cycleNs));
     EXPECT_EQ(targetNs + 1000000, lockstep.targetNs);
+
+    // Only an advancing packet can rebase the clock after a restart.
+    EXPECT_FALSE(sitlLockstepHold(&lockstep, 0.01));
+    EXPECT_EQ(SITL_LOCKSTEP_REBASE, sitlLockstepUpdate(&lockstep, 0.02, cycleNs));
+    EXPECT_EQ(targetNs + 1000000 + cycleNs, lockstep.targetNs);
 }
 
 TEST(SitlLockstepUnittest, NotANumberIsARepeat)

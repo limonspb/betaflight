@@ -258,12 +258,15 @@ static inline sitlLockstepResult_e sitlLockstepUpdate(sitlLockstep_t *lockstep, 
     return SITL_LOCKSTEP_STEP;
 }
 
-// A packet flagged paused: the clock stays, and the next step counts from this timestamp on
-static inline void sitlLockstepHold(sitlLockstep_t *lockstep, double timestamp)
+// Hold the clock and count the next step from the newest paused timestamp.
+static inline bool sitlLockstepHold(sitlLockstep_t *lockstep, double timestamp)
 {
-    if (lockstep->started) {
-        sitlLockstepTimestampNs(timestamp, &lockstep->timestampNs);
+    int64_t timestampNs;
+    if (!sitlLockstepTimestampNs(timestamp, &timestampNs) || (lockstep->started && timestampNs < lockstep->timestampNs)) {
+        return false;
     }
+    lockstep->timestampNs = timestampNs;
+    return true;
 }
 
 // The main loop's clock after the passes at nowUs: the gyro task's next start (nextGyroUs, the scheduler's 32-bit
