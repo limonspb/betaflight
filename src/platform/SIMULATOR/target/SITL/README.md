@@ -45,6 +45,23 @@ Senders that count RC packets wrap from `UINT32_MAX` to 1. Zero is reserved for 
 In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
 as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
 
+### Motor RPM telemetry
+For up to four motors, append four 32-bit floats in motor order at byte 200 of `fdm_packet` (216 bytes total).
+Send shaft RPM on each advancing step, including zero for stopped motors before arming.
+Use NaN for an unavailable reading. A packet without the extension supplies no new telemetry.
+
+To use Betaflight's RPM filter, enable bidirectional DShot and set the actual pole count.
+For example, for 14-pole motors:
+
+```
+set motor_pwm_protocol = DSHOT600
+set dshot_bidir = ON
+set motor_poles = 14
+save
+```
+
+Leave bidirectional DShot off with older senders. Arming with it enabled requires a valid reading from each motor.
+
 ### Test clock replay
 Build with `EXTRA_FLAGS="-DSITL_REPLAY_WALLCLOCK"` to include `--replay-clock`.
 Replay is off by default and cannot be combined with `--lockstep`.

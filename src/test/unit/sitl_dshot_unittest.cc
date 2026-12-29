@@ -25,6 +25,24 @@ extern "C" {
 #include "sitl_dshot.h"
 }
 
+TEST(SitlDshotUnittest, ElectricalPeriod)
+{
+    // At 20000 shaft RPM, six pole pairs give 500 us per electrical revolution.
+    EXPECT_EQ(500, sitlDshotPeriod(20000.0f, 12));
+    EXPECT_EQ(429, sitlDshotPeriod(20000.0f, 14));
+    EXPECT_EQ(429, sitlDshotPeriod(-20000.0f, 14));
+    EXPECT_EQ((2 << 9) | 500, sitlDshotPeriod(5000.0f, 12)); // 2000 us
+}
+
+TEST(SitlDshotUnittest, StoppedAndMissingTelemetry)
+{
+    EXPECT_EQ(0xfff, sitlDshotPeriod(0.0f, 14));
+    EXPECT_EQ(0xfff, sitlDshotPeriod(1.0f, 12));
+    EXPECT_EQ(0, sitlDshotPeriod(NAN, 14));
+    EXPECT_EQ(0, sitlDshotPeriod(INFINITY, 14));
+    EXPECT_EQ(0, sitlDshotPeriod(20000.0f, 0));
+}
+
 TEST(SitlDshotUnittest, Throttle)
 {
     bool reversed = false;

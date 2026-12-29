@@ -27,6 +27,35 @@
 #include "drivers/dshot.h"
 #include "drivers/dshot_command.h"
 
+#include "sitl_sensors.h"
+
+// DShot encodes the electrical period in microseconds as a 3-bit exponent and a 9-bit mantissa.
+// A zero period is invalid. 0xfff is the ESC's stopped code.
+static inline uint16_t sitlDshotPeriod(float rpm, uint8_t poles)
+{
+    if (!sitlIsFinite(rpm) || poles < MOTOR_POLE_COUNT_MIN) {
+        return 0;
+    }
+
+    const float erpm = fabsf(rpm) * (poles * 0.5f);
+    if (erpm <= 60000000.0f / (511 << 7)) {
+        return 0xfff;
+    }
+
+    const float periodUs = 60000000.0f / erpm;
+    if (periodUs < 10.0f) { // Decoded eRPM in units of 100 must fit uint16_t.
+        return 0;
+    }
+
+    unsigned mantissa = (unsigned)(periodUs + 0.5f);
+    unsigned exponent = 0;
+    while (mantissa > 511) {
+        mantissa >>= 1;
+        exponent++;
+    }
+    return (exponent << 9) | mantissa;
+}
+
 // Motor speed for a DShot value, negative when the motor turns in reverse
 static inline float sitlDshotMotorSpeed(uint16_t value, bool is3D, bool *reversed)
 {
