@@ -45,6 +45,46 @@ Senders that count RC packets wrap from `UINT32_MAX` to 1. Zero is reserved for 
 In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
 as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
 
+### Shared memory in lockstep
+
+With `--lockstep`, local simulators on Windows, Linux and macOS can use shared memory.
+UDP still works without any changes. SITL replies on the transport that delivered the accepted FDM packet.
+Each instance serves one shared-memory client. Start over with UDP after a restart or if discovery fails.
+
+**Windows.** Open one `Local\betaflight-sitl-ring1-<port>` mapping per UDP port in the same session.
+Ports 9001 through 9004 plus 10 per instance carry raw motor output, motor output, FDM and RC respectively.
+Each mapping holds one ring. Before switching, check that all four opened and that the raw output ring's
+answered timestamp matches the FDM timestamp echoed in the latest UDP reply. Release all views on disconnect.
+
+**Linux and macOS.** Run both processes as the same user. Wakeups use loopback.
+The POSIX name is `/bf-sitl-r1-<uid>-<motor-port>`. Use the effective UID and motor port `9002 + 10 * instance`.
+Open it with `shm_open` and use `fstat` to check for at least 262784 bytes before mapping
+the first 262784 bytes. The reported size can be rounded up to a page.
+SITL owns this name and prints it when the four queues are ready.
+Only SITL creates or unlinks it.
+The lock file `/tmp/bf-sitl-<uid>/ring1-<motor-port>.lock` stays in place across runs.
+A client should check that the write lock reported by `F_GETLK` matches the owner PID in the mapping.
+After a restart, reopen the name and verify the new owner before using it.
+A clean SITL exit unlinks the mapping. A restart replaces any mapping left by an interrupted run.
+
+Version 1 has a 128-byte header with a 32-bit owner PID at byte 0. Read it with acquire ordering.
+Zero means the mapping is not ready. The four rings follow in the order motor output, raw motor output,
+FDM input, and RC input.
+
+**Ring layout on all platforms.** Each ring has a 128-byte header and 256 slots of 256 bytes.
+The header contains a 32-bit head at byte 0, a double holding the last answered FDM timestamp at byte 8
+(on the raw output ring, read atomically), a 32-bit tail at byte 64, and a 32-bit sleep flag at byte 68.
+A slot has a 32-bit length and up to 252 bytes of the unchanged UDP payload. Values use native byte order.
+
+Each ring has one producer and one consumer. The producer reads tail with acquire ordering, writes
+the slot at `head % 256`, and publishes head + 1 with sequentially consistent ordering.
+A full ring drops the datagram. The consumer reads head with sequentially consistent ordering,
+takes the slot at `tail % 256`, and releases tail + 1. The counters are unsigned and wrap.
+A receiver that waits in UDP select sets the sleep flag with sequentially consistent ordering and
+checks the ring again before sleeping. After publishing head, a sender that sees the sleep flag set
+with a sequentially consistent load sends a one-byte UDP wakeup to the corresponding port.
+The receiver clears the flag with sequentially consistent ordering when it wakes.
+
 ### Optional motor RPM
 
 Build with `make TARGET=SITL OPTIONS=ENABLE_SITL_RPM=1`. Run in a separate directory.
