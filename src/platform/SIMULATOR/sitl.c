@@ -153,25 +153,22 @@ static pthread_mutex_t mainLoopLock;
 static char simulator_ip[32] = "127.0.0.1";
 
 // --lockstep, all Betaflight time comes from the FDM timestamps. Each FDM packet moves the clock as much as
-// its timestamp; the main loop runs the cycles up to there, then the FDM thread sends one reply. No packet, no time
+// its timestamp; the main loop runs the cycles up to there, sends one reply and receives the next packet itself: a step
+// needs no other thread. No packet, no time
 #define SITL_LOCKSTEP_MAX_PASSES 64  // scheduler passes at one time
 #define SITL_LOCKSTEP_SPIN_READS 100000  // clock reads in one pass that mean a wait for time: log, move 1 us
+// Poll briefly after a fast reply. Fall back to select() when packets slow down.
+#define SITL_LOCKSTEP_QUICK_US 200
+#define SITL_LOCKSTEP_QUICK_KEEP_US 20000
 static bool lockstep = false;
 static pthread_t mainThread;
-static pthread_mutex_t lockstepLock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t lockstepCond = PTHREAD_COND_INITIALIZER;
 static uint64_t lockstepNs;          // the clock; atomic, the main loop writes it
 static bool lockstepRunning;         // atomic: the main loop runs, booting is over
-// With lockstepLock held
+// Only the main loop accesses the following lockstep state.
 static sitlLockstep_t lockstepTime;  // the time the FDM packets gave
-static bool lockstepMainWaiting;     // the main loop waits for a later time
-static uint32_t lockstepSteps;       // times the FDM thread gave
-static uint32_t lockstepStepsDone;   // ... that the main loop reached
-// The main loop writes these, the FDM thread reads them while the main loop waits
-static uint32_t lockstepPidSecond;   // a whole second of Betaflight time
-static uint32_t lockstepPidCycles;   // PID cycles in it
-static uint32_t lockstepReads;       // the main loop's clock reads since its last pass
-static bool lockstepIdle = true;            // FDM thread
+static bool lockstepReplyDue;        // the last packet moved the time: reply when the main loop is there
+static uint32_t lockstepReads;       // clock reads since the last pass
+static bool lockstepIdle = true;
 // RC datagrams received; a bridge that counts the ones it sent in the FDM packet's rc_packet_count gets each
 // step's RC applied at that step (one still in flight is waited for, not left for the next step)
 static uint32_t lockstepRcCount;
@@ -818,37 +815,40 @@ static void updateState(const fdm_packet* pkt)
 #endif
 }
 
-static void lockstepFdm(const fdm_packet *pkt);
+// Returns true when an FDM packet came (in fdmPkt)
+static bool receiveFdm(uint32_t timeoutMs)
+{
+    // Fields the packet leaves out keep these values
+    fdmPkt.battery_voltage = -1.0;
+    fdmPkt.battery_current = -1.0;
+    fdmPkt.pitot_pressure = 0.0;
+    memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
+    fdmPkt.flags = 0;
+    fdmPkt.rc_packet_count = 0;
+    const int n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), timeoutMs);
+    if (n < (int)FDM_PACKET_SIZE_BASIC || n % sizeof(double) != 0) {
+        return false;
+    }
+    // Part of the field vector: not simulated
+    if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
+        memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
+    }
+    if (!fdm_received) {
+        printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
+        fdm_received = true;
+    }
+    fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdmPkt.rc_packet_count));
+    return true;
+}
 
+// Not with --lockstep: the main loop receives the FDM packets
 static void* udpThread(void* data)
 {
     UNUSED(data);
-    int n = 0;
 
     while (workerRunning) {
-        // Fields the packet leaves out keep these values
-        fdmPkt.battery_voltage = -1.0;
-        fdmPkt.battery_current = -1.0;
-        fdmPkt.pitot_pressure = 0.0;
-        memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
-        fdmPkt.flags = 0;
-        fdmPkt.rc_packet_count = 0;
-        n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), 100);
-        if (n >= (int)FDM_PACKET_SIZE_BASIC && n % sizeof(double) == 0) {
-            // Part of the field vector: not simulated
-            if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
-                memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
-            }
-            if (!fdm_received) {
-                printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
-                fdm_received = true;
-            }
-            fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdmPkt.rc_packet_count));
-            if (lockstep) {
-                lockstepFdm(&fdmPkt);
-            } else {
-                updateState(&fdmPkt);
-            }
+        if (receiveFdm(100)) {
+            updateState(&fdmPkt);
         }
     }
 
@@ -902,7 +902,7 @@ static void drainRc(uint32_t sent)
     }
 }
 
-// Not with --lockstep: the FDM thread reads the RC packets before each step
+// Not with --lockstep: the main loop reads the RC packets before each step
 static void *udpRCThread(void *data)
 {
     UNUSED(data);
@@ -974,13 +974,13 @@ void systemInit(void)
     ret = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
     printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, ret);
 
-    ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
-    if (ret != 0) {
-        printf("Create udpWorker error!\n");
-        exit(1);
-    }
-
     if (!lockstep) {
+        ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
+        if (ret != 0) {
+            printf("Create udpWorker error!\n");
+            exit(1);
+        }
+
         ret = pthread_create(&udpWorkerRC, NULL, udpRCThread, NULL);
         if (ret != 0) {
             printf("Create udpRCThread error!\n");
@@ -989,21 +989,20 @@ void systemInit(void)
     }
 }
 
-// --lockstep: an FDM thread waiting for the main loop sees workerRunning
-static void lockstepWake(void)
+static void stopWorkers(void)
 {
-    pthread_mutex_lock(&lockstepLock);
-    pthread_cond_broadcast(&lockstepCond);
-    pthread_mutex_unlock(&lockstepLock);
+    workerRunning = false;
+    pthread_join(tcpWorker, NULL);
+    if (!lockstep) {
+        pthread_join(udpWorker, NULL);
+        pthread_join(udpWorkerRC, NULL);
+    }
 }
 
 void systemReset(void)
 {
     printf("[system]Reset!\n");
-    workerRunning = false;
-    lockstepWake();
-    pthread_join(tcpWorker, NULL);
-    pthread_join(udpWorker, NULL);
+    stopWorkers();
     exit(0);
 }
 void systemResetToBootloader(bootloaderRequestType_e requestType)
@@ -1011,10 +1010,7 @@ void systemResetToBootloader(bootloaderRequestType_e requestType)
     UNUSED(requestType);
 
     printf("[system]ResetToBootloader!\n");
-    workerRunning = false;
-    lockstepWake();
-    pthread_join(tcpWorker, NULL);
-    pthread_join(udpWorker, NULL);
+    stopWorkers();
     exit(0);
 }
 
@@ -1135,6 +1131,10 @@ static void lockstepDelayUs(uint64_t us)
     }
 }
 
+static void lockstepReply(void);
+static bool lockstepReceive(void);
+static void lockstepFdm(const fdm_packet *pkt);
+
 // --lockstep, the main loop after each scheduler pass, in place of its sleep. Passes run at one time until one runs
 // no new task, then the clock moves to the gyro task's next start once an FDM packet's time reaches it
 static void lockstepMainStep(void)
@@ -1142,17 +1142,13 @@ static void lockstepMainStep(void)
     static unsigned passes;      // at this time
     static unsigned tasksRun;    // tasks that ran at this time
     static uint32_t nextGyroUs;
-    static uint64_t targetNs;    // the FDM thread's time
 
     const uint64_t nowUs = __atomic_load_n(&lockstepNs, __ATOMIC_RELAXED) / 1000;
     if (!__atomic_load_n(&lockstepRunning, __ATOMIC_RELAXED)) {
-        pthread_mutex_lock(&lockstepLock);
         setArmingDisabled(ARMING_DISABLED_NO_SIMULATOR);
         sitlLockstepInit(&lockstepTime, nowUs * 1000);
         __atomic_store_n(&lockstepNs, nowUs * 1000, __ATOMIC_RELAXED);
         __atomic_store_n(&lockstepRunning, true, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&lockstepLock);
-        targetNs = nowUs * 1000;
         printf("[SITL] lockstep: booted at %u us, waiting for FDM packets (NOSIM)\n", (unsigned)nowUs);
     }
 
@@ -1176,8 +1172,10 @@ static void lockstepMainStep(void)
     static uint32_t second;
     static uint32_t pidCycles;
     if (nowUs / 1000000 != second) {
-        lockstepPidSecond = second;
-        lockstepPidCycles = pidCycles;
+        if (second) {
+            printf("[SITL] lockstep t=%us pid %u/s\n", (unsigned)second, (unsigned)pidCycles);
+            printStatus();
+        }
         second = nowUs / 1000000;
         pidCycles = 0;
     }
@@ -1191,40 +1189,56 @@ static void lockstepMainStep(void)
     passes = 0;
     tasksRun = 0;
 
-    if (nextUs * 1000 > targetNs) {
-        pthread_mutex_lock(&lockstepLock);
-        while (nextUs * 1000 > lockstepTime.targetNs && workerRunning) {
-            lockstepStepsDone = lockstepSteps;
-            lockstepMainWaiting = true;
-            pthread_cond_broadcast(&lockstepCond);
-            pthread_cond_wait(&lockstepCond, &lockstepLock);
+    while (nextUs * 1000 > lockstepTime.targetNs && workerRunning) {
+        if (lockstepReplyDue) {
+            lockstepReply();
         }
-        lockstepMainWaiting = false;
-        targetNs = lockstepTime.targetNs;
-        pthread_mutex_unlock(&lockstepLock);
+        if (lockstepReceive()) {
+            lockstepFdm(&fdmPkt);
+        }
     }
     __atomic_store_n(&lockstepNs, nextUs * 1000, __ATOMIC_RELEASE);
 }
 
-// With lockstepLock held: the main loop waits, done with the last time the FDM thread gave
-static bool lockstepMainIdle(void)
+// Reply before the next receive overwrites fdmPkt.timestamp.
+static void lockstepReply(void)
 {
-    return lockstepMainWaiting && lockstepStepsDone == lockstepSteps;
+    pthread_mutex_lock(&outputLock);
+    replyEchoOn = true;
+    replyFdmTimestamp = fdmPkt.timestamp;
+    sendReply();
+    pthread_mutex_unlock(&outputLock);
+    lockstepReplyDue = false;
 }
 
-// --lockstep, the FDM thread: runs the main loop to the packet's time, then sends one reply with the outputs
+// Waits up to 100 ms for the next FDM packet; returns true when one came
+static bool lockstepReceive(void)
+{
+    static uint64_t quickUs;  // the last packet that came quickly
+    const uint64_t fromUs = micros64_real();
+    if (quickUs && fromUs - quickUs < SITL_LOCKSTEP_QUICK_KEEP_US) {
+        do {
+            if (receiveFdm(0)) {
+                quickUs = micros64_real();
+                return true;
+            }
+        } while (micros64_real() - fromUs < SITL_LOCKSTEP_QUICK_US);
+    }
+    if (!receiveFdm(100)) {
+        return false;
+    }
+    const uint64_t nowUs = micros64_real();
+    if (nowUs - fromUs < SITL_LOCKSTEP_QUICK_US) {
+        quickUs = nowUs;
+    }
+    return true;
+}
+
+// --lockstep, the main loop done with the time it had: takes the packet's sensors, RC and time. The reply follows when the
+// main loop has run to that time; a packet that moves no time gets it now
 static void lockstepFdm(const fdm_packet *pkt)
 {
-    pthread_mutex_lock(&lockstepLock);
-    // Booting, or a step not done: wait. While the main loop waits the sensors and RC are free to change
-    while (!lockstepMainIdle() && workerRunning) {
-        pthread_cond_wait(&lockstepCond, &lockstepLock);
-    }
-
-    // The scheduler stays parked until we publish the new target. Keep
-    // socket waits and diagnostics outside the clock lock.
     sitlLockstep_t next = lockstepTime;
-    pthread_mutex_unlock(&lockstepLock);
     const uint64_t cycleNs = (uint64_t)getTask(TASK_GYRO)->attribute->desiredPeriodUs * 1000;
     const uint64_t fromNs = next.targetNs;
     sitlLockstepResult_e result = SITL_LOCKSTEP_REPEAT;
@@ -1274,38 +1288,19 @@ static void lockstepFdm(const fdm_packet *pkt)
             lockstepIdle = idle;
         }
 
-        pthread_mutex_lock(&lockstepLock);
         lockstepTime = next;
-        lockstepSteps++;
-        pthread_cond_broadcast(&lockstepCond);
-        while (!lockstepMainIdle() && workerRunning) {
-            pthread_cond_wait(&lockstepCond, &lockstepLock);
-        }
-
-        pthread_mutex_unlock(&lockstepLock);
-
-        // Status after each second of Betaflight time
-        static uint32_t lastStatusSecond;
-        if (lockstepPidSecond != lastStatusSecond) {
-            lastStatusSecond = lockstepPidSecond;
-            printf("[SITL] lockstep t=%us pid %u/s\n", (unsigned)lockstepPidSecond, (unsigned)lockstepPidCycles);
-            printStatus();
-        }
-    } else if (workerRunning && sitlLockstepHold(&next, pkt->timestamp)) {
+        lockstepReplyDue = true;
+        return;
+    }
+    if (workerRunning && sitlLockstepHold(&next, pkt->timestamp)) {
         // RC can continue while the clock is stopped. Do not wait or reset the count.
         drainRc(pkt->rc_packet_count);
         if (paused) {
-            pthread_mutex_lock(&lockstepLock);
             lockstepTime = next;
-            pthread_mutex_unlock(&lockstepLock);
         }
     }
 
-    pthread_mutex_lock(&outputLock);
-    replyEchoOn = true;
-    replyFdmTimestamp = pkt->timestamp;
-    sendReply();
-    pthread_mutex_unlock(&outputLock);
+    lockstepReply();
 }
 
 uint64_t micros64(void)
@@ -1492,7 +1487,7 @@ static void pwmShutdownPulsesForAllMotors(void)
 static void sendMotorPackets(void)
 {
     if (lockstep) {
-        // The FDM thread replies after each step
+        // Publish the latest outputs for the reply at the end of the step.
         pthread_mutex_lock(&outputLock);
         pwmPktOut = pwmPkt;
         pwmRawPktOut = pwmRawPkt;
