@@ -164,6 +164,9 @@
 #endif
 
 #define USE_DSHOT
+#define USE_DSHOT_TELEMETRY
+#define USE_DSHOT_TELEMETRY_STATS
+#define USE_RPM_FILTER
 #define DEFAULT_MOTOR_PROTOCOL MOTOR_PROTOCOL_PWM
 
 #define USE_BLACKBOX
@@ -307,6 +310,7 @@ typedef struct {
     double magnetic_field_xyz[3];       // gauss, FRD body frame; 0, 0, 0: not simulated
     uint32_t flags;                     // SITL_FDM_FLAG_*, 0 when the packet stops before it
     uint32_t rc_packet_count;            // Cumulative RC packet count in lockstep, or 0
+    float motor_rpm[4];                 // Mechanical RPM in motor order, zero when stopped, NaN if unavailable
 } fdm_packet;
 
 // no flight, the simulator only keeps the clock going in lockstep: arming stays

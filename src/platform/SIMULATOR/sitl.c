@@ -109,6 +109,11 @@ STATIC_ASSERT((ENABLE_GAZEBO_BRIDGE) == 0 || (ENABLE_GAZEBO_BRIDGE) == 1,
 uint32_t SystemCoreClock;
 
 static fdm_packet fdmPkt;
+// Publish the four periods together. Outside lockstep, FDM and motor updates run on different threads.
+// Each period uses 12 bits. All ones means no new packet, zero means missing RPM.
+#define NO_DSHOT_SAMPLE UINT64_MAX
+static uint64_t pendingDshotPeriods = NO_DSHOT_SAMPLE;
+_Static_assert(ARRAYLEN(fdmPkt.motor_rpm) * sizeof(uint16_t) == sizeof(pendingDshotPeriods), "DShot period batch size");
 static rc_packet rcPkt;
 static servo_packet pwmPkt;
 static servo_packet_raw pwmRawPkt;
@@ -143,6 +148,7 @@ static udpLink_t stateLink, pwmLink, pwmRawLink, rcLink;
 // A lockstep simulator waits for one reply per FDM packet: keep the newest outputs until the next one
 static pthread_mutex_t outputLock;
 static bool fdmSinceReply;
+static bool fdmRpmPresent;
 static bool fdmFlagsPresent;  // the last FDM packet had the flags field: echo it in the reply
 static bool replyEchoOn;      // outputLock
 static double replyFdmTimestamp;
@@ -525,6 +531,15 @@ static void applyFdmSensors(const fdm_packet *pkt, double deltaSim, uint64_t rea
         return; // SITL is still booting
     }
 
+    uint64_t periods = 0;
+    if (fdmRpmPresent) {
+        for (unsigned i = 0; i < ARRAYLEN(pkt->motor_rpm); i++) {
+            const uint16_t period = sitlDshotPeriod(pkt->motor_rpm[i], motorConfig()->motorPoleCount);
+            periods |= (uint64_t)period << (16 * i);
+        }
+    }
+    __atomic_store_n(&pendingDshotPeriods, periods, __ATOMIC_RELAXED);
+
     int16_t x,y,z;
     // See sitlAccBodyFromSim() for the frame conversion.
     double accX, accY, accZ;
@@ -815,6 +830,7 @@ static void updateState(const fdm_packet* pkt)
 #endif
 }
 
+_Static_assert(offsetof(fdm_packet, motor_rpm) == 200 && sizeof(fdmPkt.motor_rpm) == 16, "SITL motor RPM packet layout");
 _Static_assert(sizeof(fdm_packet) <= UDP_RING_BYTES && sizeof(rc_packet) <= UDP_RING_BYTES
     && sizeof(servo_packet_raw) + 8 + sizeof(servo_packet_echo) <= UDP_RING_BYTES, "SITL packet exceeds shared memory slot");
 
@@ -842,6 +858,7 @@ static bool receiveFdm(uint32_t timeoutMs)
         printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
         fdm_received = true;
     }
+    fdmRpmPresent = n >= (int)(offsetof(fdm_packet, motor_rpm) + sizeof(fdmPkt.motor_rpm));
     fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdmPkt.rc_packet_count));
     return true;
 }
@@ -1593,6 +1610,8 @@ bool motorPwmDevInit(motorDevice_t *device, const motorDevConfig_t *motorConfig,
 }
 
 #ifdef USE_DSHOT
+bool useDshotTelemetry;
+dshotTelemetryCycleCounters_t dshotDMAHandlerCycleCounters;
 static uint16_t dshotValues[MAX_SUPPORTED_MOTORS];
 static bool dshotReversed[MAX_SUPPORTED_MOTORS];
 
@@ -1642,6 +1661,33 @@ static void dshotCompleteMotorUpdate(void)
     sendMotorPackets();
 }
 
+static bool dshotDecodeTelemetry(void)
+{
+    if (!useDshotTelemetry) {
+        return false;
+    }
+
+    const uint64_t periods = __atomic_exchange_n(&pendingDshotPeriods, NO_DSHOT_SAMPLE, __ATOMIC_RELAXED);
+    if (periods == NO_DSHOT_SAMPLE) {
+        return false;
+    }
+    const timeMs_t now = millis();
+    for (unsigned i = 0; i < dshotMotorCount; i++) {
+        const uint16_t period = (uint16_t)(periods >> (16 * i));
+        updateDshotTelemetryQuality(&dshotTelemetryQuality[i], period != 0, now);
+        dshotTelemetryState.readCount++;
+        if (!period) {
+            dshotTelemetryState.invalidPacketCount++;
+        }
+        dshotTelemetryState.motorState[i].rawValue = period;
+    }
+    if (!periods) {
+        return false;
+    }
+    dshotTelemetryState.rawValueState = DSHOT_RAW_VALUE_STATE_NOT_PROCESSED;
+    return true;
+}
+
 static const motorVTable_t dshotVTable = {
     .postInit = motorPostInitNull,
     .convertExternalToMotor = dshotConvertFromExternal,
@@ -1649,7 +1695,7 @@ static const motorVTable_t dshotVTable = {
     .enable = pwmEnableMotors,
     .disable = pwmDisableMotors,
     .isMotorEnabled = pwmIsMotorEnabled,
-    .decodeTelemetry = motorDecodeTelemetryNull,
+    .decodeTelemetry = dshotDecodeTelemetry,
     .write = dshotWriteMotor,
     .writeInt = dshotWriteMotorInt,
     .updateComplete = dshotCompleteMotorUpdate,
@@ -1661,14 +1707,13 @@ static const motorVTable_t dshotVTable = {
 
 bool dshotPwmDevInit(motorDevice_t *device, const motorDevConfig_t *motorConfig)
 {
-    UNUSED(motorConfig);
-
     if (!device) {
         return false;
     }
 
     pwmMotorCount = device->count;
     dshotMotorCount = device->count;
+    useDshotTelemetry = motorConfig->useDshotTelemetry && dshotMotorCount <= ARRAYLEN(fdmPkt.motor_rpm);
     device->vTable = &dshotVTable;
 
     printf("Initialized DShot motor count %d\n", pwmMotorCount);
