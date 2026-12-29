@@ -815,6 +815,9 @@ static void updateState(const fdm_packet* pkt)
 #endif
 }
 
+_Static_assert(sizeof(fdm_packet) <= UDP_RING_BYTES && sizeof(rc_packet) <= UDP_RING_BYTES
+    && sizeof(servo_packet_raw) + 8 + sizeof(servo_packet_echo) <= UDP_RING_BYTES, "SITL packet exceeds shared memory slot");
+
 // Returns true when an FDM packet came (in fdmPkt)
 static bool receiveFdm(uint32_t timeoutMs)
 {
@@ -829,6 +832,8 @@ static bool receiveFdm(uint32_t timeoutMs)
     if (n < (int)FDM_PACKET_SIZE_BASIC || n % sizeof(double) != 0) {
         return false;
     }
+    // RC packets received before the reply must not change its transport.
+    stateLink.viaRing = pwmLink.viaRing = pwmRawLink.viaRing = stateLink.fromRing;
     // Part of the field vector: not simulated
     if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
         memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
@@ -986,6 +991,9 @@ void systemInit(void)
             printf("Create udpRCThread error!\n");
             exit(1);
         }
+    } else {
+        udpLink_t *const links[] = { &pwmLink, &pwmRawLink, &stateLink, &rcLink };
+        udpShare(links, ARRAYLEN(links));
     }
 }
 
@@ -1206,6 +1214,7 @@ static void lockstepReply(void)
     pthread_mutex_lock(&outputLock);
     replyEchoOn = true;
     replyFdmTimestamp = fdmPkt.timestamp;
+    udpShareAnswered(&pwmRawLink, replyFdmTimestamp);
     sendReply();
     pthread_mutex_unlock(&outputLock);
     lockstepReplyDue = false;
