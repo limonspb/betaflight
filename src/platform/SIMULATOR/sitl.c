@@ -18,6 +18,7 @@
  * If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -66,6 +67,7 @@
 #include "config/config_eeprom_impl.h"
 
 #include "scheduler/scheduler.h"
+#include "fc/tasks.h"
 
 #include "pg/rx.h"
 #include "pg/motor.h"
@@ -136,16 +138,41 @@ static pthread_mutex_t clockLock = PTHREAD_MUTEX_INITIALIZER;
 #define SITL_RAW_OUTPUT_INTERVAL_US (50 * 1000)  // 20 Hz
 static uint64_t lastFdmRealUs;
 static pthread_t tcpWorker, udpWorker, udpWorkerRC;
-static bool workerRunning = true;
+static atomic_bool workerRunning = true;
 static udpLink_t stateLink, pwmLink, pwmRawLink, rcLink;
 // A lockstep simulator waits for one reply per FDM packet: keep the newest outputs until the next one
 static pthread_mutex_t outputLock;
 static bool fdmSinceReply;
+static bool fdmFlagsPresent;  // the last FDM packet had the flags field: echo it in the reply
+static bool replyEchoOn;      // outputLock
+static double replyFdmTimestamp;
 static bool outputsWaiting;
 static servo_packet pwmPktOut;
 static servo_packet_raw pwmRawPktOut;
 static pthread_mutex_t mainLoopLock;
 static char simulator_ip[32] = "127.0.0.1";
+
+// --lockstep, all Betaflight time comes from the FDM timestamps. Each FDM packet moves the clock as much as
+// its timestamp; the main loop runs the cycles up to there, sends one reply and receives the next packet itself: a step
+// needs no other thread. No packet, no time
+#define SITL_LOCKSTEP_MAX_PASSES 64  // scheduler passes at one time
+#define SITL_LOCKSTEP_SPIN_READS 100000  // clock reads in one pass that mean a wait for time: log, move 1 us
+// Poll briefly after a fast reply. Fall back to select() when packets slow down.
+#define SITL_LOCKSTEP_QUICK_US 200
+#define SITL_LOCKSTEP_QUICK_KEEP_US 20000
+static bool lockstep = false;
+static pthread_t mainThread;
+static uint64_t lockstepNs;          // the clock; atomic, the main loop writes it
+static bool lockstepRunning;         // atomic: the main loop runs, booting is over
+// Only the main loop accesses the following lockstep state.
+static sitlLockstep_t lockstepTime;  // the time the FDM packets gave
+static bool lockstepReplyDue;        // the last packet moved the time: reply when the main loop is there
+static uint32_t lockstepReads;       // clock reads since the last pass
+static bool lockstepIdle = true;
+// RC datagrams received; a bridge that counts the ones it sent in the FDM packet's rc_packet_count gets each
+// step's RC applied at that step (one still in flight is waited for, not left for the next step)
+static uint32_t lockstepRcCount;
+static bool lockstepRcResyncSaid;
 
 static const char *configFilePath = NULL;
 
@@ -237,6 +264,11 @@ static void gpxTrackClose(void)
     }
 }
 
+#if defined(SITL_LOCALHOST_ONLY) && SITL_LOCALHOST_ONLY
+const char *sitlBindAddress = "127.0.0.1";
+#else
+const char *sitlBindAddress = NULL; // NULL listens on all interfaces.
+#endif
 int sitlPortOffset = 0; // INSTANCE_PORT_STRIDE * --instance, also used by serial_tcp.c
 #define PORT_PWM_RAW    (9001 + sitlPortOffset)    // Out
 #define PORT_PWM        (9002 + sitlPortOffset)    // Out
@@ -245,10 +277,95 @@ int sitlPortOffset = 0; // INSTANCE_PORT_STRIDE * --instance, also used by seria
 #define INSTANCE_PORT_STRIDE 10    // per-instance port shift, wider than either block (8 TCP, 4 UDP)
 #define INSTANCE_MAX         99
 
+#ifdef SITL_REPLAY_WALLCLOCK
+// Test only: --replay-clock makes a real-time run repeatable. The test script
+// grants wall time (uint64 ns) on UDP port base+8. Only the main thread moves the clock: a sleep by its length, a
+// cycle counter read by 1 us; at the grant it says "reached" to base+9 and waits for the next grant. The FDM and
+// RC threads say when they are done with a packet (udplink.c), and the script sends the next event only then.
+#define SITL_REPLAY_SPIN_READS 10000000
+static bool replayOn;
+static pthread_t replayMainThread;
+static uint64_t replayWallNs;   // atomic, the main thread writes it
+static uint64_t replayGrantNs;  // main thread
+static uint32_t replayReads;    // main thread: clock reads since the clock last moved
+static udpLink_t replayCtlLink, replayAckLink;
+static pthread_mutex_t replayAckLock = PTHREAD_MUTEX_INITIALIZER;
+
+static void replayInit(void)
+{
+    replayMainThread = pthread_self();
+    if (udpInit(&replayCtlLink, sitlBindAddress, 9008 + sitlPortOffset, true) != 0 || udpInit(&replayAckLink, "127.0.0.1", 9009 + sitlPortOffset, false) != 0) {
+        fprintf(stderr, "[SITL] replay: no sockets\n");
+        exit(1);
+    }
+    printf("[SITL] replay: wall clock from UDP port %d\n", 9008 + sitlPortOffset);
+}
+
+static void replaySendAck(uint32_t kind, uint64_t value)
+{
+    const uint64_t msg[2] = { kind, value };
+    pthread_mutex_lock(&replayAckLock);
+    udpSend(&replayAckLink, msg, sizeof(msg));
+    pthread_mutex_unlock(&replayAckLock);
+}
+
+void sitlReplayPacketDone(int port)
+{
+    if (replayOn) {
+        replaySendAck(2, (uint64_t)port);
+    }
+}
+
+static bool replayIsMain(void)
+{
+    return replayOn && pthread_equal(pthread_self(), replayMainThread);
+}
+
+// The main thread: the wall clock moves ns, waiting at each grant for the next one
+static void replayAdvance(uint64_t ns)
+{
+    const uint64_t targetNs = __atomic_load_n(&replayWallNs, __ATOMIC_RELAXED) + ns;
+    replayReads = 0;
+    while (targetNs > replayGrantNs) {
+        __atomic_store_n(&replayWallNs, replayGrantNs, __ATOMIC_RELEASE);
+        replaySendAck(1, replayGrantNs);
+        uint64_t grant = 0;
+        int n = -1;
+        while (n != (int)sizeof(grant)) {
+            fd_set fds;
+            struct timeval tv = { 1, 0 };
+            FD_ZERO(&fds);
+            FD_SET(replayCtlLink.fd, &fds);
+            if (select(replayCtlLink.fd + 1, &fds, NULL, NULL, &tv) == 1) {
+                n = recvfrom(replayCtlLink.fd, (char *)&grant, sizeof(grant), 0, NULL, NULL);
+            }
+        }
+        if (grant > replayGrantNs) {
+            replayGrantNs = grant;
+        }
+    }
+    __atomic_store_n(&replayWallNs, targetNs, __ATOMIC_RELEASE);
+}
+
+static uint64_t replayNowNs(void)
+{
+    // A loop on the main thread waiting for the wall clock: say so and move it
+    if (replayIsMain() && ++replayReads > SITL_REPLAY_SPIN_READS) {
+        printf("[SITL] replay: the main thread waits for the wall clock, moving it 1 us\n");
+        replayAdvance(1000);
+    }
+    return __atomic_load_n(&replayWallNs, __ATOMIC_ACQUIRE);
+}
+#endif
+
 int targetParseArgs(int argc, char * argv[])
 {
+    mainThread = pthread_self();
 #ifdef _WIN32
     sitlWinInit();
+#else
+    // A log file or a pipe gets each line at once, also when SITL is killed later
+    setvbuf(stdout, NULL, _IOLBF, 0);
 #endif
 
     for (int i = 1; i < argc; i++) {
@@ -256,12 +373,17 @@ int targetParseArgs(int argc, char * argv[])
             printf("Betaflight SITL\n");
             printf("Usage: %s [options]\n", argv[0]);
             printf("Options:\n");
-            printf("  --ip <address>     Simulator IP address (default: %s)\n", simulator_ip);
+            printf("  --ip <address>     Simulator output IP address (default: %s)\n", simulator_ip);
+            printf("  --localhost-only   Bind TCP serial and UDP inputs to 127.0.0.1\n");
 #ifdef CONFIG_IN_FILE
             printf("  --config <file>    Load CLI config file, save to EEPROM, and exit\n");
 #endif
             printf("  --instance <n>     Add %d * n to all UDP and TCP ports, to run multiple instances\n", INSTANCE_PORT_STRIDE);
             printf("  --gpx              Write GPS track to sitl_track.gpx\n");
+            printf("  --lockstep         The clock moves only with the FDM timestamps, one reply per FDM packet\n");
+#ifdef SITL_REPLAY_WALLCLOCK
+            printf("  --replay-clock     Use wall time from the UDP test driver (test builds only)\n");
+#endif
             printf("  --help, -h         Show this help message\n");
             exit(0);
 #ifdef CONFIG_IN_FILE
@@ -271,6 +393,8 @@ int targetParseArgs(int argc, char * argv[])
         } else if (strcmp(argv[i], "--ip") == 0 && i + 1 < argc) {
             strncpy(simulator_ip, argv[++i], sizeof(simulator_ip) - 1);
             simulator_ip[sizeof(simulator_ip) - 1] = '\0';
+        } else if (strcmp(argv[i], "--localhost-only") == 0) {
+            sitlBindAddress = "127.0.0.1";
         } else if (strcmp(argv[i], "--instance") == 0 && i + 1 < argc) {
             const char *arg = argv[++i];
             char *end;
@@ -283,6 +407,12 @@ int targetParseArgs(int argc, char * argv[])
             sitlPortOffset = INSTANCE_PORT_STRIDE * instance;
         } else if (strcmp(argv[i], "--gpx") == 0) {
             gpxEnabled = true;
+        } else if (strcmp(argv[i], "--lockstep") == 0) {
+            lockstep = true;
+#ifdef SITL_REPLAY_WALLCLOCK
+        } else if (strcmp(argv[i], "--replay-clock") == 0) {
+            replayOn = true;
+#endif
         } else {
             fprintf(stderr, "[SITL] Unknown argument: %s (use --help for usage)\n", argv[i]);
             exit(1);
@@ -301,8 +431,20 @@ int targetParseArgs(int argc, char * argv[])
     }
 #endif
 
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        if (lockstep) {
+            fprintf(stderr, "[SITL] --replay-clock and --lockstep require different clocks\n");
+            exit(1);
+        }
+        replayInit();
+    }
+#endif
     printf("[SITL] The SITL will output to IP %s:%d (Gazebo) and %s:%d (RealFlightBridge)\n",
            simulator_ip, PORT_PWM, simulator_ip, PORT_PWM_RAW);
+    if (lockstep) {
+        printf("[SITL] lockstep: the clock moves only with the FDM timestamps\n");
+    }
     return 0;
 }
 
@@ -322,20 +464,39 @@ int lockMainPID(void)
 #define ACC_SCALE (256 / 9.80665)
 #define GYRO_SCALE (16.4)
 
+// A packet with servo_packet_echo after it, at the next 8-byte boundary
+static void sendWithEcho(udpLink_t *link, const void *pkt, size_t size, const servo_packet_echo *echo)
+{
+    uint8_t buf[sizeof(servo_packet_raw) + 8 + sizeof(servo_packet_echo)];
+    const size_t at = (size + 7) & ~(size_t)7;
+    memset(buf, 0, at);
+    memcpy(buf, pkt, size);
+    memcpy(buf + at, echo, sizeof(*echo));
+    udpSend(link, buf, at + sizeof(*echo));
+}
+
 // With outputLock held
 static void sendReply(void)
 {
-    udpSend(&pwmLink, &pwmPktOut, sizeof(servo_packet));
-    udpSend(&pwmRawLink, &pwmRawPktOut, sizeof(servo_packet_raw));
+    if (replyEchoOn) {
+        const servo_packet_echo echo = { replyFdmTimestamp, micros64() * 1e-6 };
+        sendWithEcho(&pwmLink, &pwmPktOut, sizeof(servo_packet), &echo);
+        sendWithEcho(&pwmRawLink, &pwmRawPktOut, sizeof(servo_packet_raw), &echo);
+    } else {
+        udpSend(&pwmLink, &pwmPktOut, sizeof(servo_packet));
+        udpSend(&pwmRawLink, &pwmRawPktOut, sizeof(servo_packet_raw));
+    }
     fdmSinceReply = false;
     outputsWaiting = false;
 }
 
 // One reply for each FDM packet: now if outputs are waiting, else with the next motor update. A paused main loop
 // sends nothing: reply now with the last outputs (a simulator may resend a frame until it gets one)
-static void replyToFdm(bool paused)
+static void replyToFdm(bool paused, double timestamp)
 {
     pthread_mutex_lock(&outputLock);
+    replyEchoOn = fdmFlagsPresent;
+    replyFdmTimestamp = timestamp;
     if (outputsWaiting || paused) {
         sendReply();
     } else {
@@ -351,43 +512,17 @@ static void printPause(bool paused)
 
 static bool sitlClockAdvance(void);
 
-static void updateState(const fdm_packet* pkt)
+static void applyFdmSensors(const fdm_packet *pkt, double deltaSim, uint64_t realtime_now)
 {
-    static double last_timestamp = 0; // in seconds
-    static uint64_t last_realtime = 0; // in uS
-
+#if !ENABLE_SIMULATOR_IMU_SYNC
+    UNUSED(deltaSim);
+#endif
+#if !defined(USE_VIRTUAL_GPS)
+    UNUSED(realtime_now);
+#endif
     struct gyroDev_s *gyroDev = __atomic_load_n(&virtualGyroDev, __ATOMIC_ACQUIRE);
     if (gyroDev == NULL) {
         return; // SITL is still booting
-    }
-
-    const uint64_t realtime_now = micros64_real();
-    if (!last_realtime || realtime_now > last_realtime + SITL_FDM_TIMEOUT_US) {
-        pthread_mutex_lock(&clockLock);
-        const bool resumed = sitlClockAdvance();
-        lastFdmRealUs = realtime_now;
-        // A step after a long gap ends a pause
-        const bool pauseChanged = last_realtime
-            && sitlPauseUpdate(&simPause, pkt->timestamp - last_timestamp, (realtime_now - last_realtime) * 1e-6);
-        const bool paused = simPause.paused;
-        simRate = 1.0;
-        pthread_mutex_unlock(&clockLock);
-        if (resumed) {
-            printPause(false);
-        }
-        if (pauseChanged) {
-            printPause(paused);
-        }
-        last_timestamp = pkt->timestamp;
-        last_realtime = realtime_now;
-        sitlRateEstimatorReset(&simRateEstimator);
-        replyToFdm(paused);
-        return;
-    }
-
-    const double deltaSim = pkt->timestamp - last_timestamp;  // in seconds
-    if (deltaSim < 0) { // don't use old packet
-        return;
     }
 
     int16_t x,y,z;
@@ -514,6 +649,10 @@ static void updateState(const fdm_packet* pkt)
     const double longitude = pkt->position_xyz[0];
     const double latitude = pkt->position_xyz[1];
     const double altitude = pkt->position_xyz[2];
+    // The arm-disabled configuration pump has no flight position. A real
+    // flight can start at (0,0), so use the protocol flag, not a value test.
+    const bool idleFdm = lockstep && (pkt->flags & SITL_FDM_FLAG_IDLE) != 0;
+    const bool validFix = !idleFdm && fabs(latitude) <= 90.0 && fabs(longitude) <= 180.0;
 
 
 #if ENABLE_GAZEBO_BRIDGE
@@ -527,7 +666,9 @@ static void updateState(const fdm_packet* pkt)
     // in fdm_packet — left as a follow-up.
     static double originLat = 0, originLon = 0;
     static bool gpsOriginSet = false;
-    if (!gpsOriginSet) {
+    if (idleFdm) {
+        gpsOriginSet = false;
+    } else if (!gpsOriginSet && validFix) {
         originLat = latitude;
         originLon = longitude;
         gpsOriginSet = true;
@@ -551,12 +692,12 @@ static void updateState(const fdm_packet* pkt)
     // Out-of-range lat/lon is a test-harness sentinel for GPS loss: skip the
     // update so the virtual GPS goes stale. Kept as a range check because
     // -ffast-math folds isnan() to false. Real bridges send valid coordinates.
-    if (fabs(latitude) <= 90.0 && fabs(longitude) <= 180.0) {
+    if (validFix) {
         setVirtualGPS(correctedLat, correctedLon, altitude, speed, speed3D, course,
                       pkt->velocity_xyz[1], pkt->velocity_xyz[0], -pkt->velocity_xyz[2]);
     }
 
-    if (gpxEnabled) {
+    if (gpxEnabled && validFix) {
         static uint64_t lastGpxTimeUs = 0;
         if (realtime_now - lastGpxTimeUs >= 1000000) {
             lastGpxTimeUs = realtime_now;
@@ -569,14 +710,89 @@ static void updateState(const fdm_packet* pkt)
     imuSetHasNewData(deltaSim*1e6);
     imuUpdateAttitude(micros());
 #endif
+}
+
+static void printStatus(void)
+{
+    const armingDisableFlags_e flags = getArmingDisableFlags();
+    if (flags) {
+        printf("[SITL] t=%dms Arming disabled:", (int)millis());
+        for (unsigned i = 0; i < ARMING_DISABLE_FLAGS_COUNT; i++) {
+            const armingDisableFlags_e flag = (1 << i);
+            if (flags & flag) {
+                printf(" %s", getArmingDisableFlagName(flag));
+            }
+        }
+        printf("\n");
+    }
+
+#if defined(USE_GPS)
+    printf("[SITL] t=%dms  spd=%.2fm/s  pos=(%d,%d)  alt=%.2fm  att=(%.1f,%.1f,%.1f)",
+        (int)millis(),
+        (double)gpsSol.groundSpeed * 0.01,
+        gpsSol.llh.lat, gpsSol.llh.lon,
+        (double)getAltitudeCm() * 0.01,
+        (double)attitude.values.roll * 0.1,
+        (double)attitude.values.pitch * 0.1,
+        (double)attitude.values.yaw * 0.1);
+    printf("\n");
+#endif
+}
+
+static void updateState(const fdm_packet* pkt)
+{
+    static double last_timestamp = 0; // in seconds
+    static uint64_t last_realtime = 0; // in uS
+
+    struct gyroDev_s *gyroDev = __atomic_load_n(&virtualGyroDev, __ATOMIC_ACQUIRE);
+    if (gyroDev == NULL) {
+        return; // SITL is still booting
+    }
+
+    const uint64_t realtime_now = micros64_real();
+    const bool flaggedPause = (pkt->flags & SITL_FDM_FLAG_PAUSED) != 0;
+    if (!last_realtime || realtime_now > last_realtime + SITL_FDM_TIMEOUT_US) {
+        pthread_mutex_lock(&clockLock);
+        const bool resumed = sitlClockAdvance();
+        lastFdmRealUs = realtime_now;
+        // A step after a long gap ends a pause
+        const bool pauseChanged = (last_realtime || flaggedPause)
+            && sitlPauseUpdateFlagged(&simPause, flaggedPause, pkt->timestamp - last_timestamp,
+                                      (realtime_now - last_realtime) * 1e-6);
+        const bool paused = simPause.paused;
+        simRate = 1.0;
+        pthread_mutex_unlock(&clockLock);
+        if (resumed) {
+            printPause(false);
+        }
+        if (pauseChanged) {
+            printPause(paused);
+        }
+        last_timestamp = pkt->timestamp;
+        last_realtime = realtime_now;
+        sitlRateEstimatorReset(&simRateEstimator);
+        replyToFdm(paused, pkt->timestamp);
+        return;
+    }
+
+    const double deltaSim = pkt->timestamp - last_timestamp;  // in seconds
+    if (deltaSim < 0 && !flaggedPause) { // don't use old packet
+        return;
+    }
+
+    if (!flaggedPause) {
+        applyFdmSensors(pkt, deltaSim, realtime_now);
+    }
 
     const double deltaReal = (realtime_now - last_realtime) * 1e-6;
     pthread_mutex_lock(&clockLock);
     sitlClockAdvance();  // the time until now runs at the old rate
     lastFdmRealUs = realtime_now;
-    const bool pauseChanged = sitlPauseUpdate(&simPause, deltaSim, deltaReal);
+    const bool pauseChanged = sitlPauseUpdateFlagged(&simPause, flaggedPause, deltaSim, deltaReal);
     const bool paused = simPause.paused;
-    sitlRateEstimatorUpdate(&simRateEstimator, deltaSim, deltaReal, &simRate);
+    if (!flaggedPause) {
+        sitlRateEstimatorUpdate(&simRateEstimator, deltaSim, deltaReal, &simRate);
+    }
     pthread_mutex_unlock(&clockLock);
     if (pauseChanged) {
         printPause(paused);
@@ -589,60 +805,49 @@ static void updateState(const fdm_packet* pkt)
     static uint64_t lastDebugTimeUs = 0;
     if (realtime_now - lastDebugTimeUs >= 1000000) {
         lastDebugTimeUs = realtime_now;
-
-        const armingDisableFlags_e flags = getArmingDisableFlags();
-        if (flags) {
-            printf("[SITL] t=%dms Arming disabled:", (int)millis());
-            for (unsigned i = 0; i < ARMING_DISABLE_FLAGS_COUNT; i++) {
-                const armingDisableFlags_e flag = (1 << i);
-                if (flags & flag) {
-                    printf(" %s", getArmingDisableFlagName(flag));
-                }
-            }
-            printf("\n");
-        }
-
-#if defined(USE_GPS)
-        printf("[SITL] t=%dms  spd=%.2fm/s  pos=(%d,%d)  alt=%.2fm  att=(%.1f,%.1f,%.1f)",
-            (int)millis(),
-            (double)gpsSol.groundSpeed * 0.01,
-            gpsSol.llh.lat, gpsSol.llh.lon,
-            (double)getAltitudeCm() * 0.01,
-            (double)attitude.values.roll * 0.1,
-            (double)attitude.values.pitch * 0.1,
-            (double)attitude.values.yaw * 0.1);
-        printf("\n");
-#endif
+        printStatus();
     }
 
-    replyToFdm(paused);
+    replyToFdm(paused, pkt->timestamp);
 
 #if ENABLE_SIMULATOR_GYROPID_SYNC
     pthread_mutex_unlock(&mainLoopLock); // can run main loop
 #endif
 }
 
+// Returns true when an FDM packet came (in fdmPkt)
+static bool receiveFdm(uint32_t timeoutMs)
+{
+    // Fields the packet leaves out keep these values
+    fdmPkt.battery_voltage = -1.0;
+    fdmPkt.battery_current = -1.0;
+    fdmPkt.pitot_pressure = 0.0;
+    memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
+    fdmPkt.flags = 0;
+    fdmPkt.rc_packet_count = 0;
+    const int n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), timeoutMs);
+    if (n < (int)FDM_PACKET_SIZE_BASIC || n % sizeof(double) != 0) {
+        return false;
+    }
+    // Part of the field vector: not simulated
+    if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
+        memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
+    }
+    if (!fdm_received) {
+        printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
+        fdm_received = true;
+    }
+    fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdmPkt.rc_packet_count));
+    return true;
+}
+
+// Not with --lockstep: the main loop receives the FDM packets
 static void* udpThread(void* data)
 {
     UNUSED(data);
-    int n = 0;
 
     while (workerRunning) {
-        // Fields the packet leaves out keep these values
-        fdmPkt.battery_voltage = -1.0;
-        fdmPkt.battery_current = -1.0;
-        fdmPkt.pitot_pressure = 0.0;
-        memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
-        n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), 100);
-        if (n >= (int)FDM_PACKET_SIZE_BASIC && n % sizeof(double) == 0) {
-            // Part of the field vector: not simulated
-            if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
-                memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
-            }
-            if (!fdm_received) {
-                printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
-                fdm_received = true;
-            }
+        if (receiveFdm(100)) {
             updateState(&fdmPkt);
         }
     }
@@ -659,27 +864,51 @@ static int16_t linkPercent(float percent)
     return percent > 100.0f ? 100 : (int16_t)lrintf(percent);
 }
 
+// Returns true when a datagram came
+static bool receiveRc(uint32_t timeoutMs)
+{
+    // Fields the packet leaves out keep these values
+    rcPkt.rssi = -1.0f;
+    rcPkt.link_quality = -1.0f;
+    const int n = udpRecv(&rcLink, &rcPkt, sizeof(rc_packet), timeoutMs);
+    if (n >= 0) {
+        // Counted senders skip zero, which means no count.
+        lockstepRcCount = lockstepRcCount == UINT32_MAX ? 1 : lockstepRcCount + 1;
+    }
+    if (n >= (int)RC_PACKET_SIZE_BASIC && n % sizeof(float) == 0) {
+        if (!rc_received) {
+            printf("[SITL] new rc %d: t:%f AETR: %d %d %d %d AUX1-4: %d %d %d %d\n", n, rcPkt.timestamp,
+                rcPkt.channels[0], rcPkt.channels[1],rcPkt.channels[2],rcPkt.channels[3],
+                rcPkt.channels[4], rcPkt.channels[5],rcPkt.channels[6],rcPkt.channels[7]);
+
+            rc_received = true;
+        }
+        rxUpdateUdpLinkStatus(linkPercent(rcPkt.rssi), linkPercent(rcPkt.link_quality));
+        rxUpdateUdpChannels(rcPkt.channels, SIMULATOR_MAX_RC_CHANNELS);
+    }
+    return n >= 0;
+}
+
+// Read only queued packets. A count also keeps RC for the next step in the socket.
+static void drainRc(uint32_t sent)
+{
+    for (unsigned i = 0; i < 64; i++) {
+        if (sent && (int32_t)(sent - lockstepRcCount) <= 0) {
+            break;
+        }
+        if (!receiveRc(0)) {
+            break;
+        }
+    }
+}
+
+// Not with --lockstep: the main loop reads the RC packets before each step
 static void *udpRCThread(void *data)
 {
     UNUSED(data);
-    int n = 0;
 
     while (workerRunning) {
-        // Fields the packet leaves out keep these values
-        rcPkt.rssi = -1.0f;
-        rcPkt.link_quality = -1.0f;
-        n = udpRecv(&rcLink, &rcPkt, sizeof(rc_packet), 100);
-        if (n >= (int)RC_PACKET_SIZE_BASIC && n % sizeof(float) == 0) {
-            if (!rc_received) {
-                printf("[SITL] new rc %d: t:%f AETR: %d %d %d %d AUX1-4: %d %d %d %d\n", n, rcPkt.timestamp,
-                    rcPkt.channels[0], rcPkt.channels[1],rcPkt.channels[2],rcPkt.channels[3],
-                    rcPkt.channels[4], rcPkt.channels[5],rcPkt.channels[6],rcPkt.channels[7]);
-
-                rc_received = true;
-            }
-            rxUpdateUdpLinkStatus(linkPercent(rcPkt.rssi), linkPercent(rcPkt.link_quality));
-            rxUpdateUdpChannels(rcPkt.channels, SIMULATOR_MAX_RC_CHANNELS);
-        }
+        receiveRc(100);
     }
 
     printf("udpRCThread end!!\n");
@@ -739,31 +968,41 @@ void systemInit(void)
     ret = udpInit(&pwmRawLink, simulator_ip, PORT_PWM_RAW, false);
     printf("[SITL] init PwmOut UDP link to RF9 %s:%d...%d\n", simulator_ip, PORT_PWM_RAW, ret);
 
-    ret = udpInit(&stateLink, NULL, PORT_STATE, true);
+    ret = udpInit(&stateLink, sitlBindAddress, PORT_STATE, true);
     printf("[SITL] start UDP server @%d...%d\n", PORT_STATE, ret);
 
-    ret = udpInit(&rcLink, NULL, PORT_RC, true);
+    ret = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
     printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, ret);
 
-    ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
-    if (ret != 0) {
-        printf("Create udpWorker error!\n");
-        exit(1);
-    }
+    if (!lockstep) {
+        ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
+        if (ret != 0) {
+            printf("Create udpWorker error!\n");
+            exit(1);
+        }
 
-    ret = pthread_create(&udpWorkerRC, NULL, udpRCThread, NULL);
-    if (ret != 0) {
-        printf("Create udpRCThread error!\n");
-        exit(1);
+        ret = pthread_create(&udpWorkerRC, NULL, udpRCThread, NULL);
+        if (ret != 0) {
+            printf("Create udpRCThread error!\n");
+            exit(1);
+        }
+    }
+}
+
+static void stopWorkers(void)
+{
+    workerRunning = false;
+    pthread_join(tcpWorker, NULL);
+    if (!lockstep) {
+        pthread_join(udpWorker, NULL);
+        pthread_join(udpWorkerRC, NULL);
     }
 }
 
 void systemReset(void)
 {
     printf("[system]Reset!\n");
-    workerRunning = false;
-    pthread_join(tcpWorker, NULL);
-    pthread_join(udpWorker, NULL);
+    stopWorkers();
     exit(0);
 }
 void systemResetToBootloader(bootloaderRequestType_e requestType)
@@ -771,9 +1010,7 @@ void systemResetToBootloader(bootloaderRequestType_e requestType)
     UNUSED(requestType);
 
     printf("[system]ResetToBootloader!\n");
-    workerRunning = false;
-    pthread_join(tcpWorker, NULL);
-    pthread_join(udpWorker, NULL);
+    stopWorkers();
     exit(0);
 }
 
@@ -798,6 +1035,11 @@ void indicateFailure(failureMode_e mode, int repeatCount)
 // Thanks ArduPilot
 uint64_t nanos64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs();
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (ts.tv_sec*1e9 + ts.tv_nsec) - (start_time.tv_sec*1e9 + start_time.tv_nsec);
@@ -805,6 +1047,11 @@ uint64_t nanos64_real(void)
 
 uint64_t micros64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs() / 1000;
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return 1.0e6*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
@@ -812,6 +1059,11 @@ uint64_t micros64_real(void)
 
 uint64_t millis64_real(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn) {
+        return replayNowNs() / (1000 * 1000);
+    }
+#endif
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return 1.0e3*((ts.tv_sec + (ts.tv_nsec*1.0e-9)) - (start_time.tv_sec + (start_time.tv_nsec*1.0e-9)));
@@ -839,14 +1091,226 @@ static uint64_t sitlClockNs(void)
     return ns;
 }
 
+static void microsleep(uint32_t usec);
+
+static bool isMainThread(void)
+{
+    return pthread_equal(pthread_self(), mainThread);
+}
+
+// --lockstep
+static uint64_t lockstepClockNs(void)
+{
+    if (isMainThread()) {
+        if (!__atomic_load_n(&lockstepRunning, __ATOMIC_ACQUIRE)) {
+            // Booting: each read moves the clock 1 us, so a wait for the clock ends the same way every run
+            return __atomic_add_fetch(&lockstepNs, 1000, __ATOMIC_RELAXED);
+        }
+        // A loop waiting for the clock inside one pass would never end: say so and move it
+        if (++lockstepReads > SITL_LOCKSTEP_SPIN_READS) {
+            lockstepReads = 0;
+            static bool told;
+            if (!told) {
+                told = true;
+                printf("[SITL] lockstep: the main loop waits for a clock that only FDM packets move, moving it 1 us\n");
+            }
+            return __atomic_add_fetch(&lockstepNs, 1000, __ATOMIC_RELEASE);
+        }
+    }
+    return __atomic_load_n(&lockstepNs, __ATOMIC_ACQUIRE);
+}
+
+// --lockstep, the main loop: a wait moves the clock while booting. Later only the FDM packets move it, and a wait
+// (for the TCP thread to send, for a display) sleeps in wall time
+static void lockstepDelayUs(uint64_t us)
+{
+    if (!__atomic_load_n(&lockstepRunning, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&lockstepNs, us * 1000, __ATOMIC_RELAXED);
+    } else {
+        microsleep(us < 100000 ? (uint32_t)us : 100000);
+    }
+}
+
+static void lockstepReply(void);
+static bool lockstepReceive(void);
+static void lockstepFdm(const fdm_packet *pkt);
+
+// --lockstep, the main loop after each scheduler pass, in place of its sleep. Passes run at one time until one runs
+// no new task, then the clock moves to the gyro task's next start once an FDM packet's time reaches it
+static void lockstepMainStep(void)
+{
+    static unsigned passes;      // at this time
+    static unsigned tasksRun;    // tasks that ran at this time
+    static uint32_t nextGyroUs;
+
+    const uint64_t nowUs = __atomic_load_n(&lockstepNs, __ATOMIC_RELAXED) / 1000;
+    if (!__atomic_load_n(&lockstepRunning, __ATOMIC_RELAXED)) {
+        setArmingDisabled(ARMING_DISABLED_NO_SIMULATOR);
+        sitlLockstepInit(&lockstepTime, nowUs * 1000);
+        __atomic_store_n(&lockstepNs, nowUs * 1000, __ATOMIC_RELAXED);
+        __atomic_store_n(&lockstepRunning, true, __ATOMIC_RELEASE);
+        printf("[SITL] lockstep: booted at %u us, waiting for FDM packets (NOSIM)\n", (unsigned)nowUs);
+    }
+
+    lockstepReads = 0;
+    const uint32_t now32 = (uint32_t)nowUs;
+    unsigned ran = 0;
+    for (unsigned taskId = 0; taskId < TASK_COUNT; taskId++) {
+        if (getTask(taskId)->lastExecutedAtUs == now32) {
+            ran++;
+        }
+    }
+    const uint32_t gyroUs = schedulerGetNextGyroCycles();
+    const bool progress = ran > tasksRun || gyroUs != nextGyroUs;
+    tasksRun = ran;
+    nextGyroUs = gyroUs;
+    if (progress && ++passes < SITL_LOCKSTEP_MAX_PASSES) {
+        return;  // another pass at this time
+    }
+
+    // PID cycles per second of Betaflight time, for the status line
+    static uint32_t second;
+    static uint32_t pidCycles;
+    if (nowUs / 1000000 != second) {
+        if (second) {
+            printf("[SITL] lockstep t=%us pid %u/s\n", (unsigned)second, (unsigned)pidCycles);
+            printStatus();
+        }
+        second = nowUs / 1000000;
+        pidCycles = 0;
+    }
+    if (getTask(TASK_PID)->lastExecutedAtUs == now32) {
+        pidCycles++;
+    }
+    uint64_t nextUs = sitlLockstepNextUs(nowUs, gyroUs);
+    if (nextUs == nowUs) {
+        nextUs++;  // the gyro task is due and did not run: do not stay here
+    }
+    passes = 0;
+    tasksRun = 0;
+
+    while (nextUs * 1000 > lockstepTime.targetNs && workerRunning) {
+        if (lockstepReplyDue) {
+            lockstepReply();
+        }
+        if (lockstepReceive()) {
+            lockstepFdm(&fdmPkt);
+        }
+    }
+    __atomic_store_n(&lockstepNs, nextUs * 1000, __ATOMIC_RELEASE);
+}
+
+// Reply before the next receive overwrites fdmPkt.timestamp.
+static void lockstepReply(void)
+{
+    pthread_mutex_lock(&outputLock);
+    replyEchoOn = true;
+    replyFdmTimestamp = fdmPkt.timestamp;
+    sendReply();
+    pthread_mutex_unlock(&outputLock);
+    lockstepReplyDue = false;
+}
+
+// Waits up to 100 ms for the next FDM packet; returns true when one came
+static bool lockstepReceive(void)
+{
+    static uint64_t quickUs;  // the last packet that came quickly
+    const uint64_t fromUs = micros64_real();
+    if (quickUs && fromUs - quickUs < SITL_LOCKSTEP_QUICK_KEEP_US) {
+        do {
+            if (receiveFdm(0)) {
+                quickUs = micros64_real();
+                return true;
+            }
+        } while (micros64_real() - fromUs < SITL_LOCKSTEP_QUICK_US);
+    }
+    if (!receiveFdm(100)) {
+        return false;
+    }
+    const uint64_t nowUs = micros64_real();
+    if (nowUs - fromUs < SITL_LOCKSTEP_QUICK_US) {
+        quickUs = nowUs;
+    }
+    return true;
+}
+
+// --lockstep, the main loop done with the time it had: takes the packet's sensors, RC and time. The reply follows when the
+// main loop has run to that time; a packet that moves no time gets it now
+static void lockstepFdm(const fdm_packet *pkt)
+{
+    sitlLockstep_t next = lockstepTime;
+    const uint64_t cycleNs = (uint64_t)getTask(TASK_GYRO)->attribute->desiredPeriodUs * 1000;
+    const uint64_t fromNs = next.targetNs;
+    sitlLockstepResult_e result = SITL_LOCKSTEP_REPEAT;
+    const bool paused = (pkt->flags & SITL_FDM_FLAG_PAUSED) != 0;
+    if (!paused && workerRunning) {
+        result = sitlLockstepUpdate(&next, pkt->timestamp, cycleNs);
+    }
+    if (result != SITL_LOCKSTEP_REPEAT) {
+        if (result == SITL_LOCKSTEP_REBASE) {
+            printf("[SITL] lockstep: FDM time %.6f s is Betaflight's %.6f s\n", pkt->timestamp,
+                   next.targetNs * 1e-9);
+        }
+        // RC sent before this packet counts from this step on. rc_packet_count != 0: the bridge's count of RC packets
+        // sent; wait (up to 50 ms) until that many came, so a datagram still in flight is not applied a step late
+        if (fdmFlagsPresent && pkt->rc_packet_count != 0) {
+            // A restarted bridge counts from one. Consume its first RC packet on this step.
+            if ((int32_t)(pkt->rc_packet_count - lockstepRcCount) < 0) {
+                lockstepRcCount = 0;
+            }
+            const uint64_t waitFromUs = micros64_real();
+            while ((int32_t)(pkt->rc_packet_count - lockstepRcCount) > 0) {
+                if (micros64_real() - waitFromUs >= 50000) {
+                    if (!lockstepRcResyncSaid) {
+                        printf("[SITL] lockstep: %d RC packet(s) the FDM packet counts did not come in 50 ms: counting from here\n",
+                               (int)(int32_t)(pkt->rc_packet_count - lockstepRcCount));
+                        lockstepRcResyncSaid = true;
+                    }
+                    lockstepRcCount = pkt->rc_packet_count;
+                    break;
+                }
+                receiveRc(1);
+            }
+        } else {
+            drainRc(0);
+        }
+        applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, micros64_real());
+
+        // no flight, arming stays disabled. The main loop waits: the arming flags are free to change
+        const bool idle = (pkt->flags & SITL_FDM_FLAG_IDLE) != 0;
+        if (idle) {
+            setArmingDisabled(ARMING_DISABLED_NO_SIMULATOR);
+        } else if (lockstepIdle) {
+            unsetArmingDisabled(ARMING_DISABLED_NO_SIMULATOR);
+        }
+        if (idle != lockstepIdle) {
+            printf("[SITL] lockstep: %s\n", idle ? "idle, arming disabled (NOSIM)" : "flight");
+            lockstepIdle = idle;
+        }
+
+        lockstepTime = next;
+        lockstepReplyDue = true;
+        return;
+    }
+    if (workerRunning && sitlLockstepHold(&next, pkt->timestamp)) {
+        // RC can continue while the clock is stopped. Do not wait or reset the count.
+        drainRc(pkt->rc_packet_count);
+        if (paused) {
+            lockstepTime = next;
+        }
+    }
+
+    lockstepReply();
+}
+
 uint64_t micros64(void)
 {
-    return sitlClockNs() / 1000;
+    return (lockstep ? lockstepClockNs() : sitlClockNs()) / 1000;
 }
 
 uint64_t millis64(void)
 {
-    return sitlClockNs() / (1000 * 1000);
+    return (lockstep ? lockstepClockNs() : sitlClockNs()) / (1000 * 1000);
 }
 
 uint32_t micros(void)
@@ -881,11 +1345,22 @@ uint32_t clockMicrosToCycles(uint32_t micros)
 
 uint32_t getCycleCounter(void)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(1000);  // the scheduler polls it for the gyro task's start
+    }
+#endif
     return (uint32_t) (micros64() & 0xFFFFFFFF);
 }
 
 static void microsleep(uint32_t usec)
 {
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(usec * 1000ULL);
+        return;
+    }
+#endif
 #ifdef _WIN32
     sitlWinSleepUs(usec);
 #else
@@ -896,13 +1371,36 @@ static void microsleep(uint32_t usec)
 #endif
 }
 
+static double sitlCurrentRate(void)
+{
+    pthread_mutex_lock(&clockLock);
+    const double rate = simRate;
+    pthread_mutex_unlock(&clockLock);
+    return rate;
+}
+
 void delayMicroseconds(uint32_t us)
 {
-    microsleep(us / simRate);
+    if (lockstep && isMainThread()) {
+        lockstepDelayUs(us);
+        return;
+    }
+    microsleep(us / sitlCurrentRate());
 }
 
 void delayMicroseconds_real(uint32_t us)
 {
+    if (lockstep) {
+        // The main loop's only caller: no sleep, the FDM packets move the clock
+        lockstepMainStep();
+        return;
+    }
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayIsMain()) {
+        replayAdvance(us * 1000ULL);
+        return;
+    }
+#endif
 #ifdef _WIN32
     sitlWinLoopDelayUs(us);
 #else
@@ -912,6 +1410,15 @@ void delayMicroseconds_real(uint32_t us)
 
 void delay(uint32_t ms)
 {
+    if (lockstep) {
+        if (isMainThread()) {
+            lockstepDelayUs(ms * 1000ULL);
+        } else {
+            microsleep(ms * 1000);
+        }
+        return;
+    }
+
     uint64_t start = millis64();
 
     while ((millis64() - start) < ms) {
@@ -979,6 +1486,15 @@ static void pwmShutdownPulsesForAllMotors(void)
 
 static void sendMotorPackets(void)
 {
+    if (lockstep) {
+        // Publish the latest outputs for the reply at the end of the step.
+        pthread_mutex_lock(&outputLock);
+        pwmPktOut = pwmPkt;
+        pwmRawPktOut = pwmRawPkt;
+        pthread_mutex_unlock(&outputLock);
+        return;
+    }
+
     const uint64_t nowUs = micros64_real();
     pthread_mutex_lock(&clockLock);
     const bool noSimulator = !lastFdmRealUs || nowUs > lastFdmRealUs + SITL_FDM_TIMEOUT_US;
@@ -1163,6 +1679,27 @@ char _Min_Stack_Size;
 
 // virtual EEPROM
 static FILE *eepromFd = NULL;
+
+#if ENABLE_EEPROM_GROUP_RECOVERY
+void reportEEPROMReset(configResetReason_e reason)
+{
+    printf("[CONFIG] all settings set to defaults: %s\n",
+        reason == CONFIG_RESET_EMPTY || reason == CONFIG_RESET_CORRUPT ? "no valid stored configuration (new or damaged file)"
+        : reason == CONFIG_RESET_VERSION ? "stored by another EEPROM version"
+        : "stored for another board");
+}
+
+void reportEEPROMGroupReset(const pgRegistry_t *reg, uint8_t version, uint16_t size)
+{
+    printf("[CONFIG] group %d reset to defaults (stored version %d size %d, this build version %d size %d)\n",
+        pgN(reg), version, size, pgVersion(reg), (int)pgSize(reg));
+}
+
+void reportEEPROMGroupMissing(uint16_t pgn)
+{
+    printf("[CONFIG] group %d set to defaults (not stored)\n", pgn);
+}
+#endif
 
 bool loadEEPROMFromFile(void)
 {

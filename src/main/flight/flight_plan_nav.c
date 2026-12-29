@@ -2112,6 +2112,11 @@ bool flightPlanNavStageRescuePlan(void)
     return true;
 }
 
+void flightPlanNavCancelStagedRescue(void)
+{
+    fp.stagedCount = 0;
+}
+
 bool flightPlanNavIsRescuePlanActive(void)
 {
     return fp.active && fp.isRescuePlan && !fp.missionReturn;
@@ -2948,7 +2953,7 @@ void flightPlanNavDisengage(void)
 static void leaveRescuePlan(void)
 {
 #if ENABLE_RESCUE_PLAN
-    fp.stagedCount = 0;
+    flightPlanNavCancelStagedRescue();
     if (fp.isRescuePlan) {
         fp.isRescuePlan = false;
         endHeadingRecovery();
@@ -3252,6 +3257,8 @@ void flightPlanNavResetFlight(void)
 {
     if (fp.active) {
         flightPlanNavDisengage();
+    } else {
+        leaveRescuePlan();
     }
     resetMission();
     fp.speedOverrideCmS = 0;
