@@ -800,6 +800,9 @@ static void updateState(const fdm_packet* pkt)
 #endif
 }
 
+_Static_assert(sizeof(fdm_packet) <= UDP_RING_BYTES && sizeof(rc_packet) <= UDP_RING_BYTES
+    && sizeof(servo_packet_raw) + 8 + sizeof(servo_packet_echo) <= UDP_RING_BYTES, "SITL packet exceeds shared memory slot");
+
 // Returns true when an FDM packet came (in fdmPkt)
 static bool receiveFdm(uint32_t timeoutMs)
 {
@@ -825,6 +828,8 @@ static bool receiveFdm(uint32_t timeoutMs)
     }
     fdmFlagsPresent = n == offsetof(fdm_packet, rc_packet_count) || n == sizeof(fdm_packet) || n == extendedSize;
     memcpy(&fdmPkt, data, fdmFlagsPresent ? MIN((size_t)n, sizeof(fdm_packet)) : (size_t)MIN(n, sensorSize));
+    // RC packets received before the reply must not change its transport.
+    stateLink.viaRing = pwmLink.viaRing = pwmRawLink.viaRing = stateLink.fromRing;
     // Part of the field vector: not simulated
     if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
         memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
@@ -966,17 +971,17 @@ void systemInit(void)
         exit(1);
     }
 
-    ret = udpInit(&pwmLink, simulator_ip, PORT_PWM, false);
-    printf("[SITL] init PwmOut UDP link to gazebo %s:%d...%d\n", simulator_ip, PORT_PWM, ret);
+    const int pwmResult = udpInit(&pwmLink, simulator_ip, PORT_PWM, false);
+    printf("[SITL] init PwmOut UDP link to gazebo %s:%d...%d\n", simulator_ip, PORT_PWM, pwmResult);
 
-    ret = udpInit(&pwmRawLink, simulator_ip, PORT_PWM_RAW, false);
-    printf("[SITL] init PwmOut UDP link to RF9 %s:%d...%d\n", simulator_ip, PORT_PWM_RAW, ret);
+    const int rawResult = udpInit(&pwmRawLink, simulator_ip, PORT_PWM_RAW, false);
+    printf("[SITL] init PwmOut UDP link to RF9 %s:%d...%d\n", simulator_ip, PORT_PWM_RAW, rawResult);
 
-    ret = udpInit(&stateLink, sitlBindAddress, PORT_STATE, true);
-    printf("[SITL] start UDP server @%d...%d\n", PORT_STATE, ret);
+    const int stateResult = udpInit(&stateLink, sitlBindAddress, PORT_STATE, true);
+    printf("[SITL] start UDP server @%d...%d\n", PORT_STATE, stateResult);
 
-    ret = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
-    printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, ret);
+    const int rcResult = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
+    printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, rcResult);
 
     if (!lockstep) {
         ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
@@ -990,6 +995,15 @@ void systemInit(void)
             printf("Create udpRCThread error!\n");
             exit(1);
         }
+    } else {
+#if UDP_POSIX_SHM
+        if (pwmResult || rawResult || stateResult || rcResult) {
+            fprintf(stderr, "[SITL] Shared memory needs all four UDP sockets\n");
+            return;
+        }
+#endif
+        udpLink_t *const links[] = { &pwmLink, &pwmRawLink, &stateLink, &rcLink };
+        udpShare(links, ARRAYLEN(links));
     }
 }
 
@@ -1210,6 +1224,7 @@ static void lockstepReply(void)
     pthread_mutex_lock(&outputLock);
     replyEchoOn = true;
     replyFdmTimestamp = fdmPkt.timestamp;
+    udpShareAnswered(&pwmRawLink, replyFdmTimestamp);
     sendReply();
     pthread_mutex_unlock(&outputLock);
     lockstepReplyDue = false;
