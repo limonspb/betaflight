@@ -69,34 +69,23 @@ typedef enum {
     ARMING_DISABLED_ALTHOLD         = (1 << 26),
     ARMING_DISABLED_POSHOLD         = (1 << 27),
     ARMING_DISABLED_AUTOPILOT       = (1 << 28),
-    ARMING_DISABLED_ARM_SWITCH      = (1 << 29),
-#if ENABLE_TAILSITTER
-    ARMING_DISABLED_TAIL_MODE       = (1 << 30),
+    // Keep ARM_SWITCH last so the cause takes priority over the switch latch.
+#if ENABLE_TAILSITTER && ENABLE_SIMULATOR_LOCKSTEP
+    ARMING_DISABLED_TAIL_MODE       = (1u << 29),
+    ARMING_DISABLED_NO_SIMULATOR    = (1u << 30),
+    ARMING_DISABLED_ARM_SWITCH      = (1u << 31),
+#elif ENABLE_TAILSITTER
+    ARMING_DISABLED_TAIL_MODE       = (1u << 29),
+    ARMING_DISABLED_ARM_SWITCH      = (1u << 30),
+#elif ENABLE_SIMULATOR_LOCKSTEP
+    ARMING_DISABLED_NO_SIMULATOR    = (1u << 29),
+    ARMING_DISABLED_ARM_SWITCH      = (1u << 30),
+#else
+    ARMING_DISABLED_ARM_SWITCH      = (1u << 29),
 #endif
 } armingDisableFlags_e;
 
-#if ENABLE_SIMULATOR_LOCKSTEP
-// the simulator keeps SITL running with no flight (FDM flag SITL_FDM_FLAG_IDLE). SITL has no BST: its bit,
-// shown as NOSIM (the Configurator's own list still says BST)
-#define ARMING_DISABLED_NO_SIMULATOR ARMING_DISABLED_BST
-#endif
-
-#if ENABLE_TAILSITTER
-#define ARMING_DISABLE_FLAGS_COUNT (LOG2(ARMING_DISABLED_TAIL_MODE) + 1)
-#else
 #define ARMING_DISABLE_FLAGS_COUNT (LOG2(ARMING_DISABLED_ARM_SWITCH) + 1)
-#endif
-
-// Report the cause before the arm-switch latch without renumbering MSP flags.
-static inline armingDisableFlags_e firstArmingDisableFlag(uint32_t flags)
-{
-#if ENABLE_TAILSITTER
-    if (flags != ARMING_DISABLED_ARM_SWITCH) {
-        flags &= ~ARMING_DISABLED_ARM_SWITCH;
-    }
-#endif
-    return (armingDisableFlags_e)(flags & -flags);
-}
 
 void setArmingDisabled(armingDisableFlags_e flag);
 void unsetArmingDisabled(armingDisableFlags_e flag);

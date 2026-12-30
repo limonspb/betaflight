@@ -759,7 +759,7 @@ static void printStatus(void)
     if (flags) {
         printf("[SITL] t=%dms Arming disabled:", (int)millis());
         for (unsigned i = 0; i < ARMING_DISABLE_FLAGS_COUNT; i++) {
-            const armingDisableFlags_e flag = (1 << i);
+            const armingDisableFlags_e flag = (1u << i);
             if (flags & flag) {
                 printf(" %s", getArmingDisableFlagName(flag));
             }

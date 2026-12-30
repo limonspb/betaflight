@@ -22,6 +22,17 @@
 
 extern "C" {
 #include "sitl_rate.h"
+#include "fc/runtime_config.h"
+
+void beeperConfirmationBeeps(uint8_t) {}
+}
+
+TEST(SitlLockstepUnittest, IdleHasItsOwnArmingReason)
+{
+    EXPECT_EQ(1u << (ARMING_DISABLE_FLAGS_COUNT - 1), ARMING_DISABLED_ARM_SWITCH);
+    EXPECT_STREQ("BST", getArmingDisableFlagName(ARMING_DISABLED_BST));
+    const auto flags = static_cast<armingDisableFlags_e>(ARMING_DISABLED_NO_SIMULATOR | ARMING_DISABLED_ARM_SWITCH);
+    EXPECT_STREQ("NOSIM", getArmingDisableFlagName(flags));
 }
 
 TEST(SitlRateUnittest, WaitsForWarmup)

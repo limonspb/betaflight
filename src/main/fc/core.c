@@ -800,7 +800,7 @@ if (isMotorProtocolDshot()) {
     } else {
        resetTryingToArm();
         if (!isFirstArmingGyroCalibrationRunning()) {
-            int armingDisabledReason = ffs(firstArmingDisableFlag(getArmingDisableFlags()));
+            int armingDisabledReason = ffs(getArmingDisableFlags());
             if (lastArmingDisabledReason != armingDisabledReason) {
                 lastArmingDisabledReason = armingDisabledReason;
 

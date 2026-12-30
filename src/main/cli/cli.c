@@ -6580,7 +6580,7 @@ RAM_CODE static void cliStatus(const char *cmdName, char *cmdline)
     cliPrint("Arming disable flags:");
     armingDisableFlags_e flags = getArmingDisableFlags();
     while (flags) {
-        const armingDisableFlags_e flag = firstArmingDisableFlag(flags);
+        const armingDisableFlags_e flag = 1u << (ffs(flags) - 1);
         flags &= ~flag;
         cliPrintf(" %s", getArmingDisableFlagName(flag));
     }
@@ -7151,7 +7151,7 @@ RAM_CODE static void cliEnv(const char *cmdName, char *cmdline)
         armingDisableFlags_e flags = getArmingDisableFlags();
         bool first = true;
         while (flags) {
-            const armingDisableFlags_e flag = firstArmingDisableFlag(flags);
+            const armingDisableFlags_e flag = 1u << (ffs(flags) - 1);
             flags &= ~flag;
             if (!first) {
                 cliPrint(" ");

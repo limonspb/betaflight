@@ -1424,12 +1424,10 @@ TEST_F(OsdTest, TestElementEfficiencyUnits)
 #if ENABLE_TAILSITTER
 TEST_F(OsdTest, ShowTheBlockerBeforeTheArmSwitchLatch)
 {
-    EXPECT_EQ(1u << 29, ARMING_DISABLED_ARM_SWITCH);
-    EXPECT_STREQ("CALIB", getArmingDisableFlagName(ARMING_DISABLED_CALIBRATING));
-    const uint32_t flags = ARMING_DISABLED_TAIL_MODE | ARMING_DISABLED_ARM_SWITCH;
-    EXPECT_STREQ("TAIL_MODE", getArmingDisableFlagName(firstArmingDisableFlag(flags)));
-    EXPECT_EQ(ARMING_DISABLED_ALTHOLD, firstArmingDisableFlag(flags | ARMING_DISABLED_ALTHOLD));
-    EXPECT_EQ(ARMING_DISABLED_ARM_SWITCH, firstArmingDisableFlag(ARMING_DISABLED_ARM_SWITCH));
+    EXPECT_EQ(1u << (ARMING_DISABLE_FLAGS_COUNT - 1), ARMING_DISABLED_ARM_SWITCH);
+    EXPECT_STREQ("ARM_SWITCH", getArmingDisableFlagName(ARMING_DISABLED_ARM_SWITCH));
+    const auto flags = static_cast<armingDisableFlags_e>(ARMING_DISABLED_TAIL_MODE | ARMING_DISABLED_ARM_SWITCH);
+    EXPECT_STREQ("TAIL_MODE", getArmingDisableFlagName(flags));
 }
 
 TEST_F(OsdTest, HoverModeAndPilotAngles)

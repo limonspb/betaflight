@@ -51,11 +51,7 @@ const char *armingDisableFlagNames[]= {
     "CALIB",
     "CLI",
     "CMS",
-#if ENABLE_SIMULATOR_LOCKSTEP
-    "NOSIM",  // ARMING_DISABLED_NO_SIMULATOR
-#else
     "BST",
-#endif
     "MSP",
     "PARALYZE",
     "GPS",
@@ -69,10 +65,13 @@ const char *armingDisableFlagNames[]= {
     "ALT_HOLD_SW",
     "POS_HOLD_SW",
     "AUTOPILOT_SW",
-    "ARM_SWITCH",
 #if ENABLE_TAILSITTER
     "TAIL_MODE",
 #endif
+#if ENABLE_SIMULATOR_LOCKSTEP
+    "NOSIM",
+#endif
+    "ARM_SWITCH",
 };
 STATIC_ASSERT(ARRAYLEN(armingDisableFlagNames) == ARMING_DISABLE_FLAGS_COUNT, armingDisableFlagNames_size_mismatch);
 
@@ -99,13 +98,13 @@ armingDisableFlags_e getArmingDisableFlags(void)
 }
 
 // return name for given flag
-// Return the highest priority name if multiple bits are passed.
+// will return first name (LSB) if multiple bits are passed
 const char *getArmingDisableFlagName(armingDisableFlags_e flag)
 {
     if (!flag) {
         return "NONE";
     }
-    unsigned idx = ffs(firstArmingDisableFlag(flag)) - 1;
+    unsigned idx = ffs(flag & -flag) - 1;   // use LSB if there are multiple bits set
     return idx < ARRAYLEN(armingDisableFlagNames) ? armingDisableFlagNames[idx] : "UNKNOWN";
 }
 
