@@ -50,6 +50,7 @@
 #endif
 
 #define ENABLE_SIMULATOR_MULTITHREAD 1
+#define ENABLE_SIMULATOR_LOCKSTEP 1
 
 #define SYSTEM_HSE_MHZ 0
 #define DEFAULT_CPU_OVERCLOCK 1
@@ -78,6 +79,7 @@
 // file name to save config
 #define EEPROM_FILENAME "eeprom.bin"
 #define CONFIG_IN_FILE
+#define ENABLE_EEPROM_GROUP_RECOVERY 1
 #define EEPROM_SIZE     32768
 
 #define U_ID_0 0
@@ -162,6 +164,17 @@
 #endif
 
 #define USE_DSHOT
+#ifndef ENABLE_SITL_RPM
+#define ENABLE_SITL_RPM 0
+#endif
+#if ENABLE_SITL_RPM
+#define USE_DSHOT_TELEMETRY
+#ifndef ENABLE_DYNAMIC_DSHOT_TELEMETRY
+#define ENABLE_DYNAMIC_DSHOT_TELEMETRY 1
+#endif
+#define USE_DSHOT_TELEMETRY_STATS
+#define USE_RPM_FILTER
+#endif // ENABLE_SITL_RPM
 #define DEFAULT_MOTOR_PROTOCOL MOTOR_PROTOCOL_PWM
 
 #define USE_BLACKBOX
@@ -303,7 +316,25 @@ typedef struct {
     double battery_current;             // A, < 0: not simulated
     double pitot_pressure;              // Pa, along the nose
     double magnetic_field_xyz[3];       // gauss, FRD body frame; 0, 0, 0: not simulated
+    uint32_t flags;                     // SITL_FDM_FLAG_*, 0 when the packet stops before it
+    uint32_t rc_packet_count;            // Cumulative RC packet count in lockstep, or 0
+#if ENABLE_SITL_RPM
+    float motor_rpm[4];                 // Motor RPM in output order, zero when stopped, NaN if unavailable
+#endif // ENABLE_SITL_RPM
 } fdm_packet;
+
+// no flight, the simulator only keeps the clock going in lockstep: arming stays
+// disabled (NOSIM) until the first packet without it
+#define SITL_FDM_FLAG_IDLE (1u << 0)
+// The simulator is paused (its menu): the clock stops at once, the first packet without it starts it again
+#define SITL_FDM_FLAG_PAUSED (1u << 1)
+
+// After servo_packet (at byte 16) and servo_packet_raw (at byte 72, after 4 zero bytes) when SITL runs with
+// --lockstep or the FDM packet it answers has the flags field: which FDM packet the reply answers
+typedef struct {
+    double fdm_timestamp;               // s, the answered FDM packet's timestamp
+    double betaflight_time;             // s, Betaflight's clock when the reply was sent
+} servo_packet_echo;
 
 #define FDM_PACKET_SIZE_BASIC offsetof(fdm_packet, battery_voltage)
 
