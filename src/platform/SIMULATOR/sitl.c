@@ -113,17 +113,30 @@ uint32_t SystemCoreClock;
 // Keep one extra byte to distinguish oversized datagrams from complete RPM packets.
 static union {
     fdm_packet pkt;
-    uint8_t bytes[sizeof(fdm_packet) + 1];
+    uint8_t bytes[sizeof(fdm_packet) + ENABLE_SITL_RPM];
 } fdm;
 
 #if ENABLE_SITL_RPM
 STATIC_ASSERT(offsetof(fdm_packet, motor_rpm) == 200 && sizeof(fdm_packet) == 216, sitl_motor_rpm_layout);
-// Publish one complete set of four 12-bit periods from the FDM thread to the motor task.
 static bool fdmRpmPresent;
-#define NO_DSHOT_SAMPLE UINT64_MAX
-#define NO_RPM_EXTENSION (UINT64_MAX - 1)
-static uint64_t pendingDshotPeriods = NO_DSHOT_SAMPLE;
 static uint8_t dshotMotorPoles;
+static sitlDshotSample_t dshotSample;
+
+static void publishDshotTelemetry(const fdm_packet *pkt, bool reconnect)
+{
+    const uint8_t poles = __atomic_load_n(&dshotMotorPoles, __ATOMIC_RELAXED);
+    if (poles < MOTOR_POLE_COUNT_MIN) {
+        return;
+    }
+
+    float periodUs[SITL_DSHOT_MOTORS];
+    if (fdmRpmPresent) {
+        for (unsigned i = 0; i < ARRAYLEN(periodUs); i++) {
+            periodUs[i] = sitlMotorPeriodUs(pkt->motor_rpm[i], poles);
+        }
+    }
+    sitlDshotReceive(&dshotSample, fdmRpmPresent ? periodUs : NULL, reconnect);
+}
 #endif // ENABLE_SITL_RPM
 static rc_packet rcPkt;
 static servo_packet pwmPkt;
@@ -541,20 +554,6 @@ static void applyFdmSensors(const fdm_packet *pkt, double deltaSim, uint64_t rea
         return; // SITL is still booting
     }
 
-#if ENABLE_SITL_RPM
-    const uint8_t poles = __atomic_load_n(&dshotMotorPoles, __ATOMIC_RELAXED);
-    if (poles) {
-        uint64_t periods = NO_RPM_EXTENSION;
-        if (fdmRpmPresent) {
-            periods = 0;
-            for (unsigned i = 0; i < ARRAYLEN(pkt->motor_rpm); i++) {
-                periods |= (uint64_t)sitlDshotPeriod(pkt->motor_rpm[i], poles) << (16 * i);
-            }
-        }
-        __atomic_store_n(&pendingDshotPeriods, periods, __ATOMIC_RELAXED);
-    }
-#endif // ENABLE_SITL_RPM
-
     int16_t x,y,z;
     // See sitlAccBodyFromSim() for the frame conversion.
     double accX, accY, accZ;
@@ -784,6 +783,13 @@ static void updateState(const fdm_packet* pkt)
     if (!last_realtime || realtime_now > last_realtime + SITL_FDM_TIMEOUT_US) {
         pthread_mutex_lock(&clockLock);
         const bool resumed = sitlClockAdvance();
+#if ENABLE_SITL_RPM
+        if (!flaggedPause) {
+            publishDshotTelemetry(pkt, true);
+        } else {
+            sitlDshotReceive(&dshotSample, NULL, true);
+        }
+#endif // ENABLE_SITL_RPM
         lastFdmRealUs = realtime_now;
         // A step after a long gap ends a pause
         const bool pauseChanged = (last_realtime || flaggedPause)
@@ -821,6 +827,9 @@ static void updateState(const fdm_packet* pkt)
     const bool pauseChanged = sitlPauseUpdateFlagged(&simPause, flaggedPause, deltaSim, deltaReal);
     const bool paused = simPause.paused;
     if (!flaggedPause) {
+#if ENABLE_SITL_RPM
+        publishDshotTelemetry(pkt, false);
+#endif // ENABLE_SITL_RPM
         sitlRateEstimatorUpdate(&simRateEstimator, deltaSim, deltaReal, &simRate);
     }
     pthread_mutex_unlock(&clockLock);
@@ -1317,6 +1326,9 @@ static void lockstepFdm(const fdm_packet *pkt)
             drainRc(0);
         }
         applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, next.targetNs / 1000);
+#if ENABLE_SITL_RPM
+        publishDshotTelemetry(pkt, false);
+#endif // ENABLE_SITL_RPM
 
         // no flight, arming stays disabled. The main loop waits: the arming flags are free to change
         const bool idle = (pkt->flags & SITL_FDM_FLAG_IDLE) != 0;
@@ -1530,12 +1542,17 @@ static void pwmShutdownPulsesForAllMotors(void)
 bool useDshotTelemetry;
 dshotTelemetryCycleCounters_t dshotDMAHandlerCycleCounters;
 
-static void setDshotTelemetryActive(bool active)
+static void setDshotTelemetryActive(bool active, bool reset)
 {
-    if (useDshotTelemetry != active) {
+    if (useDshotTelemetry != active || (active && reset)) {
         useDshotTelemetry = active;
         dshotCleanTelemetryData();
         memset(dshotTelemetryQuality, 0, sizeof(dshotTelemetryQuality));
+        for (unsigned i = 0; i < dshotMotorCount; i++) {
+            DEBUG_SET(DEBUG_RPM_FILTER, i, 0);  //!< [index:0..3] Motor {1|2|3|4} Frequency [unit:Hz]
+            DEBUG_SET(DEBUG_DSHOT_RPM_TELEMETRY, i, 0);  //!< [index:0..3] Motor {1|2|3|4} [unit:100eRPM]
+            DEBUG_SET(DEBUG_DSHOT_RPM_ERRORS, i, 0);  //!< [index:0..3] Motor {1|2|3|4} Invalid [unit:%]
+        }
         initDshotTelemetry(gyro.targetLooptime);
         rpmFilterInit(rpmFilterConfig(), gyro.targetLooptime);
     }
@@ -1560,7 +1577,7 @@ static void sendMotorPackets(void)
 
 #if ENABLE_SITL_RPM
     if (noSimulator) {
-        setDshotTelemetryActive(false);
+        setDshotTelemetryActive(false, false);
     }
 #endif // ENABLE_SITL_RPM
 
@@ -1700,20 +1717,23 @@ static void dshotCompleteMotorUpdate(void)
 #if ENABLE_SITL_RPM
 static bool dshotDecodeTelemetry(void)
 {
-    const uint64_t periods = __atomic_exchange_n(&pendingDshotPeriods, NO_DSHOT_SAMPLE, __ATOMIC_RELAXED);
-    if (periods == NO_DSHOT_SAMPLE) {
+    pthread_mutex_lock(&clockLock);
+    const sitlDshotSample_t sample = dshotSample;
+    dshotSample = (sitlDshotSample_t){0};
+    pthread_mutex_unlock(&clockLock);
+    if (!sample.pending) {
         return false;
     }
 
     // A legacy sender supplies no telemetry. Do not require it for arming.
-    setDshotTelemetryActive(periods != NO_RPM_EXTENSION);
+    setDshotTelemetryActive(sample.present, sample.reset);
     if (!useDshotTelemetry) {
         return false;
     }
 
     const timeMs_t now = millis();
     for (unsigned i = 0; i < dshotMotorCount; i++) {
-        const uint16_t period = (uint16_t)(periods >> (16 * i));
+        const uint16_t period = sample.period[i];
         updateDshotTelemetryQuality(&dshotTelemetryQuality[i], period != 0, now);
         dshotTelemetryState.readCount++;
         if (!period) {
@@ -1756,7 +1776,7 @@ bool dshotPwmDevInit(motorDevice_t *device, const motorDevConfig_t *config)
     pwmMotorCount = device->count;
     dshotMotorCount = device->count;
 #if ENABLE_SITL_RPM
-    const bool bidir = config->useDshotTelemetry && dshotMotorCount <= SIMULATOR_RPM_MOTORS;
+    const bool bidir = config->useDshotTelemetry && dshotMotorCount <= SITL_DSHOT_MOTORS;
     __atomic_store_n(&dshotMotorPoles, bidir ? motorConfig()->motorPoleCount : 0, __ATOMIC_RELAXED);
 #endif // ENABLE_SITL_RPM
     device->vTable = &dshotVTable;

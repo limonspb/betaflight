@@ -28,19 +28,25 @@
 #include "drivers/dshot.h"
 #include "drivers/dshot_command.h"
 
-// DShot encodes the electrical period in microseconds with a 3-bit exponent and a 9-bit mantissa.
-static inline uint16_t sitlDshotPeriod(float rpm, uint8_t poles)
+// The 216-byte lockstep packet supplies mechanical RPM instead of an electrical period.
+static inline float sitlMotorPeriodUs(float rpm, uint8_t poles)
 {
-    if (!floatIsFinite(rpm) || poles < MOTOR_POLE_COUNT_MIN) {
+    const float erpm = fabsf(rpm) * (poles * 0.5f);
+    if (poles < MOTOR_POLE_COUNT_MIN || !floatIsFinite(erpm)) {
+        return floatNan();
+    }
+    return erpm <= 60000000.0f / (511 << 7) ? 0.0f : 60000000.0f / erpm;
+}
+
+// DShot encodes the electrical period in microseconds with a 3-bit exponent and a 9-bit mantissa.
+static inline uint16_t sitlDshotPeriod(float periodUs)
+{
+    if (!floatIsFinite(periodUs) || periodUs < 0.0f) {
         return 0;
     }
-
-    const float erpm = fabsf(rpm) * (poles * 0.5f);
-    if (erpm <= 60000000.0f / (511 << 7)) {
+    if (periodUs == 0.0f || periodUs >= (511 << 7)) {
         return 0xfff; // Stopped
     }
-
-    const float periodUs = 60000000.0f / erpm;
     if (periodUs < 10.0f) {
         return 0; // The decoded eRPM in units of 100 must fit in uint16_t.
     }
@@ -52,6 +58,28 @@ static inline uint16_t sitlDshotPeriod(float rpm, uint8_t poles)
         exponent++;
     }
     return (exponent << 9) | mantissa;
+}
+
+#define SITL_DSHOT_MOTORS 4
+
+typedef struct {
+    uint16_t period[SITL_DSHOT_MOTORS];
+    bool pending;
+    bool present;
+    bool reset;
+} sitlDshotSample_t;
+
+static inline void sitlDshotReceive(sitlDshotSample_t *sample, const float *periodUs, bool reconnect)
+{
+    sample->pending = true;
+    sample->present = periodUs != NULL;
+    // A newer packet can arrive before the motor task sees the disconnect.
+    sample->reset |= reconnect || !periodUs;
+    if (periodUs) {
+        for (unsigned i = 0; i < SITL_DSHOT_MOTORS; i++) {
+            sample->period[i] = sitlDshotPeriod(periodUs[i]);
+        }
+    }
 }
 
 // Motor speed for a DShot value, negative when the motor turns in reverse

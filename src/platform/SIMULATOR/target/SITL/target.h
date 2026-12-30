@@ -297,7 +297,6 @@ struct octoSpiResource_s;
 
 #define SIMULATOR_MAX_RC_CHANNELS   16
 #define SIMULATOR_MAX_PWM_CHANNELS  16
-#define SIMULATOR_RPM_MOTORS       4
 
 struct i2cResource_s;
 
@@ -316,7 +315,9 @@ typedef struct {
     double magnetic_field_xyz[3];       // gauss, FRD body frame; 0, 0, 0: not simulated
     uint32_t flags;                     // SITL_FDM_FLAG_*, 0 when the packet stops before it
     uint32_t rc_packet_count;            // Cumulative RC packet count in lockstep, or 0
-    float motor_rpm[SIMULATOR_RPM_MOTORS]; // Shaft RPM in motor order, zero when stopped, NaN if unavailable
+#if ENABLE_SITL_RPM
+    float motor_rpm[4];                 // Motor RPM in output order, zero when stopped, NaN if unavailable
+#endif // ENABLE_SITL_RPM
 } fdm_packet;
 
 // no flight, the simulator only keeps the clock going in lockstep: arming stays

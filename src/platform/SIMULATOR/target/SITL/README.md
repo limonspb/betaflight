@@ -52,10 +52,10 @@ This build adds the RPM filter settings.
 
 For up to four motors, send a 216-byte FDM packet. Keep the first 200 bytes unchanged.
 At byte 200, send four 32-bit floats in motor order.
-Use shaft RPM, zero for a stopped motor and NaN for a missing reading. Direction does not affect the filter.
+Use mechanical RPM, zero for a stopped motor and NaN for a missing reading. Direction does not affect the filter.
 
 Select DShot, set `dshot_bidir = ON` and set `motor_poles` to the motor's pole count.
-SITL converts the speeds to bidirectional DShot telemetry for the RPM filter.
+This integration converts motor RPM to electrical periods before the virtual ESC encodes them.
 Send readings before arming. Each motor needs a valid reading, including zero at rest.
 In lockstep, send RPM on each advancing step. Pauses do not expire telemetry.
 Other valid FDM packet sizes disable virtual telemetry and do not block arming.
