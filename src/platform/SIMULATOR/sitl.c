@@ -59,6 +59,7 @@
 #include "drivers/pitot/pitot_virtual.h"
 #include "flight/imu.h"
 #include "flight/position.h"
+#include "flight/rpm_filter.h"
 
 #include "config/feature.h"
 #include "config/config.h"
@@ -80,6 +81,7 @@
 #include "fc/runtime_config.h"
 #include "sensors/adcinternal.h"
 #include "sensors/current.h"
+#include "sensors/gyro.h"
 #include "sensors/sensors.h"
 #include "sensors/voltage.h"
 #include "pg/flight_plan.h"
@@ -108,7 +110,21 @@ STATIC_ASSERT((ENABLE_GAZEBO_BRIDGE) == 0 || (ENABLE_GAZEBO_BRIDGE) == 1,
 
 uint32_t SystemCoreClock;
 
-static fdm_packet fdmPkt;
+// Keep one extra byte to distinguish oversized datagrams from complete RPM packets.
+static union {
+    fdm_packet pkt;
+    uint8_t bytes[sizeof(fdm_packet) + 1];
+} fdm;
+
+#if ENABLE_SITL_RPM
+STATIC_ASSERT(offsetof(fdm_packet, motor_rpm) == 200 && sizeof(fdm_packet) == 216, sitl_motor_rpm_layout);
+// Publish one complete set of four 12-bit periods from the FDM thread to the motor task.
+static bool fdmRpmPresent;
+#define NO_DSHOT_SAMPLE UINT64_MAX
+#define NO_RPM_EXTENSION (UINT64_MAX - 1)
+static uint64_t pendingDshotPeriods = NO_DSHOT_SAMPLE;
+static uint8_t dshotMotorPoles;
+#endif // ENABLE_SITL_RPM
 static rc_packet rcPkt;
 static servo_packet pwmPkt;
 static servo_packet_raw pwmRawPkt;
@@ -525,6 +541,20 @@ static void applyFdmSensors(const fdm_packet *pkt, double deltaSim, uint64_t rea
         return; // SITL is still booting
     }
 
+#if ENABLE_SITL_RPM
+    const uint8_t poles = __atomic_load_n(&dshotMotorPoles, __ATOMIC_RELAXED);
+    if (poles) {
+        uint64_t periods = NO_RPM_EXTENSION;
+        if (fdmRpmPresent) {
+            periods = 0;
+            for (unsigned i = 0; i < ARRAYLEN(pkt->motor_rpm); i++) {
+                periods |= (uint64_t)sitlDshotPeriod(pkt->motor_rpm[i], poles) << (16 * i);
+            }
+        }
+        __atomic_store_n(&pendingDshotPeriods, periods, __ATOMIC_RELAXED);
+    }
+#endif // ENABLE_SITL_RPM
+
     int16_t x,y,z;
     // See sitlAccBodyFromSim() for the frame conversion.
     double accX, accY, accZ;
@@ -815,34 +845,37 @@ static void updateState(const fdm_packet* pkt)
 #endif
 }
 
-_Static_assert(sizeof(fdm_packet) <= UDP_RING_BYTES && sizeof(rc_packet) <= UDP_RING_BYTES
+_Static_assert(sizeof(fdm.bytes) <= UDP_RING_BYTES && sizeof(rc_packet) <= UDP_RING_BYTES
     && sizeof(servo_packet_raw) + 8 + sizeof(servo_packet_echo) <= UDP_RING_BYTES, "SITL packet exceeds shared memory slot");
 
-// Returns true when an FDM packet came (in fdmPkt)
+// Returns true when an FDM packet came (in fdm.pkt)
 static bool receiveFdm(uint32_t timeoutMs)
 {
     // Fields the packet leaves out keep these values
-    fdmPkt.battery_voltage = -1.0;
-    fdmPkt.battery_current = -1.0;
-    fdmPkt.pitot_pressure = 0.0;
-    memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
-    fdmPkt.flags = 0;
-    fdmPkt.rc_packet_count = 0;
-    const int n = udpRecv(&stateLink, &fdmPkt, sizeof(fdm_packet), timeoutMs);
-    if (n < (int)FDM_PACKET_SIZE_BASIC || n % sizeof(double) != 0) {
+    fdm.pkt.battery_voltage = -1.0;
+    fdm.pkt.battery_current = -1.0;
+    fdm.pkt.pitot_pressure = 0.0;
+    memset(fdm.pkt.magnetic_field_xyz, 0, sizeof(fdm.pkt.magnetic_field_xyz));
+    fdm.pkt.flags = 0;
+    fdm.pkt.rc_packet_count = 0;
+    const int n = udpRecv(&stateLink, fdm.bytes, sizeof(fdm.bytes), timeoutMs);
+    if (n < (int)FDM_PACKET_SIZE_BASIC || (n < (int)sizeof(fdm.pkt) && n % sizeof(double) != 0)) {
         return false;
     }
     // RC packets received before the reply must not change its transport.
     stateLink.viaRing = pwmLink.viaRing = pwmRawLink.viaRing = stateLink.fromRing;
     // Part of the field vector: not simulated
-    if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdmPkt.magnetic_field_xyz))) {
-        memset(fdmPkt.magnetic_field_xyz, 0, sizeof(fdmPkt.magnetic_field_xyz));
+    if (n < (int)(offsetof(fdm_packet, magnetic_field_xyz) + sizeof(fdm.pkt.magnetic_field_xyz))) {
+        memset(fdm.pkt.magnetic_field_xyz, 0, sizeof(fdm.pkt.magnetic_field_xyz));
     }
     if (!fdm_received) {
-        printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdmPkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
+        printf("[SITL] new fdm %d t:%f from %s:%d\n", n, fdm.pkt.timestamp, inet_ntoa(stateLink.recv.sin_addr), stateLink.recv.sin_port);
         fdm_received = true;
     }
-    fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdmPkt.rc_packet_count));
+#if ENABLE_SITL_RPM
+    fdmRpmPresent = n == sizeof(fdm.pkt);
+#endif // ENABLE_SITL_RPM
+    fdmFlagsPresent = n >= (int)(offsetof(fdm_packet, rc_packet_count) + sizeof(fdm.pkt.rc_packet_count));
     return true;
 }
 
@@ -853,7 +886,7 @@ static void* udpThread(void* data)
 
     while (workerRunning) {
         if (receiveFdm(100)) {
-            updateState(&fdmPkt);
+            updateState(&fdm.pkt);
         }
     }
 
@@ -1202,18 +1235,18 @@ static void lockstepMainStep(void)
             lockstepReply();
         }
         if (lockstepReceive()) {
-            lockstepFdm(&fdmPkt);
+            lockstepFdm(&fdm.pkt);
         }
     }
     __atomic_store_n(&lockstepNs, nextUs * 1000, __ATOMIC_RELEASE);
 }
 
-// Reply before the next receive overwrites fdmPkt.timestamp.
+// Reply before the next receive overwrites fdm.pkt.timestamp.
 static void lockstepReply(void)
 {
     pthread_mutex_lock(&outputLock);
     replyEchoOn = true;
-    replyFdmTimestamp = fdmPkt.timestamp;
+    replyFdmTimestamp = fdm.pkt.timestamp;
     udpShareAnswered(&pwmRawLink, replyFdmTimestamp);
     sendReply();
     pthread_mutex_unlock(&outputLock);
@@ -1283,7 +1316,7 @@ static void lockstepFdm(const fdm_packet *pkt)
         } else {
             drainRc(0);
         }
-        applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, micros64_real());
+        applyFdmSensors(pkt, (next.targetNs - fromNs) * 1e-9, next.targetNs / 1000);
 
         // no flight, arming stays disabled. The main loop waits: the arming flags are free to change
         const bool idle = (pkt->flags & SITL_FDM_FLAG_IDLE) != 0;
@@ -1493,6 +1526,22 @@ static void pwmShutdownPulsesForAllMotors(void)
     // NOOP
 }
 
+#if ENABLE_SITL_RPM
+bool useDshotTelemetry;
+dshotTelemetryCycleCounters_t dshotDMAHandlerCycleCounters;
+
+static void setDshotTelemetryActive(bool active)
+{
+    if (useDshotTelemetry != active) {
+        useDshotTelemetry = active;
+        dshotCleanTelemetryData();
+        memset(dshotTelemetryQuality, 0, sizeof(dshotTelemetryQuality));
+        initDshotTelemetry(gyro.targetLooptime);
+        rpmFilterInit(rpmFilterConfig(), gyro.targetLooptime);
+    }
+}
+#endif // ENABLE_SITL_RPM
+
 static void sendMotorPackets(void)
 {
     if (lockstep) {
@@ -1508,6 +1557,12 @@ static void sendMotorPackets(void)
     pthread_mutex_lock(&clockLock);
     const bool noSimulator = !lastFdmRealUs || nowUs > lastFdmRealUs + SITL_FDM_TIMEOUT_US;
     pthread_mutex_unlock(&clockLock);
+
+#if ENABLE_SITL_RPM
+    if (noSimulator) {
+        setDshotTelemetryActive(false);
+    }
+#endif // ENABLE_SITL_RPM
 
     pthread_mutex_lock(&outputLock);
     pwmPktOut = pwmPkt;
@@ -1642,6 +1697,35 @@ static void dshotCompleteMotorUpdate(void)
     sendMotorPackets();
 }
 
+#if ENABLE_SITL_RPM
+static bool dshotDecodeTelemetry(void)
+{
+    const uint64_t periods = __atomic_exchange_n(&pendingDshotPeriods, NO_DSHOT_SAMPLE, __ATOMIC_RELAXED);
+    if (periods == NO_DSHOT_SAMPLE) {
+        return false;
+    }
+
+    // A legacy sender supplies no telemetry. Do not require it for arming.
+    setDshotTelemetryActive(periods != NO_RPM_EXTENSION);
+    if (!useDshotTelemetry) {
+        return false;
+    }
+
+    const timeMs_t now = millis();
+    for (unsigned i = 0; i < dshotMotorCount; i++) {
+        const uint16_t period = (uint16_t)(periods >> (16 * i));
+        updateDshotTelemetryQuality(&dshotTelemetryQuality[i], period != 0, now);
+        dshotTelemetryState.readCount++;
+        if (!period) {
+            dshotTelemetryState.invalidPacketCount++;
+        }
+        dshotTelemetryState.motorState[i].rawValue = period;
+    }
+    dshotTelemetryState.rawValueState = DSHOT_RAW_VALUE_STATE_NOT_PROCESSED;
+    return true;
+}
+#endif // ENABLE_SITL_RPM
+
 static const motorVTable_t dshotVTable = {
     .postInit = motorPostInitNull,
     .convertExternalToMotor = dshotConvertFromExternal,
@@ -1649,7 +1733,9 @@ static const motorVTable_t dshotVTable = {
     .enable = pwmEnableMotors,
     .disable = pwmDisableMotors,
     .isMotorEnabled = pwmIsMotorEnabled,
-    .decodeTelemetry = motorDecodeTelemetryNull,
+#if ENABLE_SITL_RPM
+    .decodeTelemetry = dshotDecodeTelemetry,
+#endif // ENABLE_SITL_RPM
     .write = dshotWriteMotor,
     .writeInt = dshotWriteMotorInt,
     .updateComplete = dshotCompleteMotorUpdate,
@@ -1659,9 +1745,9 @@ static const motorVTable_t dshotVTable = {
     .getMotorIO = NULL,
 };
 
-bool dshotPwmDevInit(motorDevice_t *device, const motorDevConfig_t *motorConfig)
+bool dshotPwmDevInit(motorDevice_t *device, const motorDevConfig_t *config)
 {
-    UNUSED(motorConfig);
+    UNUSED(config);
 
     if (!device) {
         return false;
@@ -1669,6 +1755,10 @@ bool dshotPwmDevInit(motorDevice_t *device, const motorDevConfig_t *motorConfig)
 
     pwmMotorCount = device->count;
     dshotMotorCount = device->count;
+#if ENABLE_SITL_RPM
+    const bool bidir = config->useDshotTelemetry && dshotMotorCount <= SIMULATOR_RPM_MOTORS;
+    __atomic_store_n(&dshotMotorPoles, bidir ? motorConfig()->motorPoleCount : 0, __ATOMIC_RELAXED);
+#endif // ENABLE_SITL_RPM
     device->vTable = &dshotVTable;
 
     printf("Initialized DShot motor count %d\n", pwmMotorCount);

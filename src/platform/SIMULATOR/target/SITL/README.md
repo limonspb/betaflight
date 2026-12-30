@@ -45,6 +45,22 @@ Senders that count RC packets wrap from `UINT32_MAX` to 1. Zero is reserved for 
 In lockstep or when these words are present, the reply appends the FDM and SITL timestamps in seconds
 as two doubles at byte 16 of the motor packet and byte 72 of the raw packet.
 
+### Optional motor RPM
+
+Build with `make TARGET=SITL OPTIONS=ENABLE_SITL_RPM=1`. Use a separate working directory.
+This build adds the RPM filter settings.
+
+For up to four motors, send a 216-byte FDM packet. Keep the first 200 bytes unchanged.
+At byte 200, send four 32-bit floats in motor order.
+Use shaft RPM, zero for a stopped motor and NaN for a missing reading. Direction does not affect the filter.
+
+Select DShot, set `dshot_bidir = ON` and set `motor_poles` to the motor's pole count.
+SITL converts the speeds to bidirectional DShot telemetry for the RPM filter.
+Send readings before arming. Each motor needs a valid reading, including zero at rest.
+In lockstep, send RPM on each advancing step. Pauses do not expire telemetry.
+Other valid FDM packet sizes disable virtual telemetry and do not block arming.
+Send RPM without waiting for MSP to report bidirectional DShot. MSP reports active telemetry.
+
 ### Test clock replay
 Build with `EXTRA_FLAGS="-DSITL_REPLAY_WALLCLOCK"` to include `--replay-clock`.
 Replay is off by default and cannot be combined with `--lockstep`.

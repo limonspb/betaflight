@@ -25,6 +25,24 @@ extern "C" {
 #include "sitl_dshot.h"
 }
 
+TEST(SitlDshotUnittest, ElectricalPeriod)
+{
+    EXPECT_EQ(0xfff, sitlDshotPeriod(0, 14));
+    EXPECT_EQ(0xfff, sitlDshotPeriod(100, 14));
+    EXPECT_EQ((7 << 9) | 468, sitlDshotPeriod(500, 4)); // 60000 us
+    EXPECT_EQ((1 << 9) | 500, sitlDshotPeriod(-10000, 12)); // 1000 us
+    EXPECT_EQ(500, sitlDshotPeriod(10000, 24));
+    EXPECT_EQ(10, sitlDshotPeriod(600000, 20));
+}
+
+TEST(SitlDshotUnittest, InvalidElectricalPeriod)
+{
+    EXPECT_EQ(0, sitlDshotPeriod(NAN, 14));
+    EXPECT_EQ(0, sitlDshotPeriod(INFINITY, 14));
+    EXPECT_EQ(0, sitlDshotPeriod(10000, 2));
+    EXPECT_EQ(0, sitlDshotPeriod(700000, 20));
+}
+
 TEST(SitlDshotUnittest, Throttle)
 {
     bool reversed = false;
