@@ -113,18 +113,20 @@ uint32_t SystemCoreClock;
 enum {
     FDM_SENSOR_BYTES = offsetof(fdm_packet, flags),
     FDM_CONTROL_BYTES = FDM_SENSOR_BYTES + 2 * sizeof(uint32_t),
-    FDM_PERIOD_BYTES = FDM_SENSOR_BYTES + 4 * sizeof(float),
-    FDM_RPM_BYTES = FDM_CONTROL_BYTES + 4 * sizeof(float),
+    FDM_PERIOD_BYTES_4 = FDM_SENSOR_BYTES + 4 * sizeof(float),
+    FDM_PERIOD_BYTES_8 = FDM_SENSOR_BYTES + 8 * sizeof(float),
+    FDM_RPM_BYTES_4 = FDM_CONTROL_BYTES + 4 * sizeof(float),
+    FDM_RPM_BYTES_8 = FDM_CONTROL_BYTES + 8 * sizeof(float),
 };
 
 // Keep one extra byte to distinguish oversized datagrams from complete RPM packets.
 static union {
     fdm_packet pkt;
-    uint8_t bytes[FDM_RPM_BYTES + 1];
+    uint8_t bytes[FDM_RPM_BYTES_8 + 1];
 } fdm;
 
 #if ENABLE_SITL_RPM
-STATIC_ASSERT(offsetof(fdm_packet, motor_rpm) == 200 && sizeof(fdm_packet) == 216, sitl_motor_rpm_layout);
+STATIC_ASSERT(offsetof(fdm_packet, motor_rpm) == 200 && sizeof(fdm_packet) == FDM_RPM_BYTES_8, sitl_motor_rpm_layout);
 static int fdmSize;
 static float fdmPeriods[SITL_DSHOT_MOTORS];
 static uint8_t dshotMotorPoles;
@@ -137,16 +139,14 @@ static void publishDshotTelemetry(const fdm_packet *pkt, bool reconnect)
         return;
     }
 
-    const float *periods = NULL;
-    if (fdmSize == FDM_PERIOD_BYTES) {
-        periods = fdmPeriods;
-    } else if (fdmSize == FDM_RPM_BYTES) {
-        for (unsigned i = 0; i < ARRAYLEN(fdmPeriods); i++) {
+    int bytes = fdmSize - FDM_SENSOR_BYTES;
+    if (fdmSize == FDM_RPM_BYTES_4 || fdmSize == FDM_RPM_BYTES_8) {
+        bytes = fdmSize - FDM_CONTROL_BYTES;
+        for (unsigned i = 0; i < bytes / sizeof(float); i++) {
             fdmPeriods[i] = sitlMotorPeriodUs(pkt->motor_rpm[i], poles);
         }
-        periods = fdmPeriods;
     }
-    sitlDshotReceive(&dshotSample, periods, reconnect);
+    sitlDshotReceive(&dshotSample, fdmPeriods, bytes, reconnect);
 }
 #endif // ENABLE_SITL_RPM
 static rc_packet rcPkt;
@@ -799,7 +799,7 @@ static void updateState(const fdm_packet* pkt)
         if (!flaggedPause) {
             publishDshotTelemetry(pkt, true);
         } else {
-            sitlDshotReceive(&dshotSample, NULL, true);
+            sitlDshotReceive(&dshotSample, NULL, 0, true);
         }
 #endif // ENABLE_SITL_RPM
         lastFdmRealUs = realtime_now;
@@ -898,12 +898,13 @@ static bool receiveFdm(uint32_t timeoutMs)
     }
 #if ENABLE_SITL_RPM
     fdmSize = n;
-    if (n == FDM_PERIOD_BYTES) {
+    if (n == FDM_PERIOD_BYTES_4 || n == FDM_PERIOD_BYTES_8) {
         // Electrical periods occupy the same bytes as the optional lockstep words.
-        memcpy(fdmPeriods, fdm.bytes + FDM_SENSOR_BYTES, sizeof(fdmPeriods));
+        memcpy(fdmPeriods, fdm.bytes + FDM_SENSOR_BYTES, n - FDM_SENSOR_BYTES);
     }
 #endif // ENABLE_SITL_RPM
-    fdmFlagsPresent = n == offsetof(fdm_packet, rc_packet_count) || n == FDM_CONTROL_BYTES || n == FDM_RPM_BYTES;
+    fdmFlagsPresent = n == offsetof(fdm_packet, rc_packet_count) || n == FDM_CONTROL_BYTES
+        || n == FDM_RPM_BYTES_4 || n == FDM_RPM_BYTES_8;
     if (!fdmFlagsPresent) {
         fdm.pkt.flags = 0;
         fdm.pkt.rc_packet_count = 0;
@@ -1580,9 +1581,9 @@ static void setDshotTelemetryActive(bool active, bool reset)
         dshotCleanTelemetryData();
         memset(dshotTelemetryQuality, 0, sizeof(dshotTelemetryQuality));
         for (unsigned i = 0; i < dshotMotorCount; i++) {
-            DEBUG_SET(DEBUG_RPM_FILTER, i, 0);  //!< [index:0..3] Motor {1|2|3|4} Frequency [unit:Hz]
-            DEBUG_SET(DEBUG_DSHOT_RPM_TELEMETRY, i, 0);  //!< [index:0..3] Motor {1|2|3|4} [unit:100eRPM]
-            DEBUG_SET(DEBUG_DSHOT_RPM_ERRORS, i, 0);  //!< [index:0..3] Motor {1|2|3|4} Invalid [unit:%]
+            DEBUG_SET(DEBUG_RPM_FILTER, i, 0);  //!< [index:0..7] Motor {1|2|3|4|5|6|7|8} Frequency [unit:Hz]
+            DEBUG_SET(DEBUG_DSHOT_RPM_TELEMETRY, i, 0);  //!< [index:0..7] Motor {1|2|3|4|5|6|7|8} [unit:100eRPM]
+            DEBUG_SET(DEBUG_DSHOT_RPM_ERRORS, i, 0);  //!< [index:0..7] Motor {1|2|3|4|5|6|7|8} Invalid [unit:%]
         }
         initDshotTelemetry(gyro.targetLooptime);
         rpmFilterInit(rpmFilterConfig(), gyro.targetLooptime);
@@ -1754,7 +1755,7 @@ static bool dshotDecodeTelemetry(void)
     pthread_mutex_unlock(&clockLock);
     if (sample.pending) {
         // A legacy sender supplies no telemetry. Do not require it for arming.
-        setDshotTelemetryActive(sample.present, sample.reset);
+        setDshotTelemetryActive(sample.motorCount && sample.motorCount >= dshotMotorCount, sample.reset);
     }
     if (!useDshotTelemetry) {
         return false;

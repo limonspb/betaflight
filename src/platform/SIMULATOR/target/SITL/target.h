@@ -319,7 +319,7 @@ typedef struct {
     uint32_t flags;                     // SITL_FDM_FLAG_*, 0 when the packet stops before it
     uint32_t rc_packet_count;            // Cumulative RC packet count in lockstep, or 0
 #if ENABLE_SITL_RPM
-    float motor_rpm[4];                 // Motor RPM in output order, zero when stopped, NaN if unavailable
+    float motor_rpm[8];                 // Motor RPM in output order, zero when stopped, NaN if unavailable
 #endif // ENABLE_SITL_RPM
 } fdm_packet;
 
