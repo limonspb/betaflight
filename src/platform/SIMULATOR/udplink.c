@@ -25,12 +25,6 @@
 #include <unistd.h>
 #endif
 
-#ifdef SITL_REPLAY_WALLCLOCK
-// Test only: the replay waits until a thread is done with its packet (sitl.c)
-void sitlReplayPacketDone(int port);
-static __thread int replayDonePort;
-#endif
-
 #if defined(_WIN32) || UDP_POSIX_SHM
 // One ring per port carries the same bytes as UDP. Bump the name version for layout changes.
 // Before select(), the receiver sets asleep and rechecks head. The sender publishes head
@@ -366,14 +360,6 @@ static int recvNow(udpLink_t* link, void* data, size_t size, bool everywhere)
 
 int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
 {
-#ifdef SITL_REPLAY_WALLCLOCK
-    // Back for the next packet: done with the last one
-    if (replayDonePort) {
-        sitlReplayPacketDone(replayDonePort);
-        replayDonePort = 0;
-    }
-#endif
-
     // Queued already: no wait. Else wait for it, unless timeout_ms is 0
     int ret = recvNow(link, data, size, timeout_ms > 0);
     if (ret < 0 && timeout_ms > 0) {
@@ -404,10 +390,5 @@ int udpRecv(udpLink_t* link, void* data, size_t size, uint32_t timeout_ms)
         }
         ret = recvNow(link, data, size, true);
     }
-#ifdef SITL_REPLAY_WALLCLOCK
-    if (ret >= 0) {
-        replayDonePort = link->port;
-    }
-#endif
     return ret;
 }

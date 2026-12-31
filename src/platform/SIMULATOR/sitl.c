@@ -318,10 +318,8 @@ int sitlPortOffset = 0; // INSTANCE_PORT_STRIDE * --instance, also used by seria
 #define INSTANCE_MAX         99
 
 #ifdef SITL_REPLAY_WALLCLOCK
-// Test only: --replay-clock makes a real-time run repeatable. The test script
-// grants wall time (uint64 ns) on UDP port base+8. Only the main thread moves the clock: a sleep by its length, a
-// cycle counter read by 1 us; at the grant it says "reached" to base+9 and waits for the next grant. The FDM and
-// RC threads say when they are done with a packet (udplink.c), and the script sends the next event only then.
+// Only the main thread advances the clock. The test driver waits for each
+// input to be processed before granting more time.
 #define SITL_REPLAY_SPIN_READS 10000000
 static bool replayOn;
 static pthread_t replayMainThread;
@@ -334,7 +332,8 @@ static pthread_mutex_t replayAckLock = PTHREAD_MUTEX_INITIALIZER;
 static void replayInit(void)
 {
     replayMainThread = pthread_self();
-    if (udpInit(&replayCtlLink, sitlBindAddress, 9008 + sitlPortOffset, true) != 0 || udpInit(&replayAckLink, "127.0.0.1", 9009 + sitlPortOffset, false) != 0) {
+    if (udpInit(&replayCtlLink, "127.0.0.1", 9008 + sitlPortOffset, true) != 0
+        || udpInit(&replayAckLink, "127.0.0.1", 9009 + sitlPortOffset, false) != 0) {
         fprintf(stderr, "[SITL] replay: no sockets\n");
         exit(1);
     }
@@ -349,19 +348,11 @@ static void replaySendAck(uint32_t kind, uint64_t value)
     pthread_mutex_unlock(&replayAckLock);
 }
 
-void sitlReplayPacketDone(int port)
-{
-    if (replayOn) {
-        replaySendAck(2, (uint64_t)port);
-    }
-}
-
 static bool replayIsMain(void)
 {
     return replayOn && pthread_equal(pthread_self(), replayMainThread);
 }
 
-// The main thread: the wall clock moves ns, waiting at each grant for the next one
 static void replayAdvance(uint64_t ns)
 {
     const uint64_t targetNs = __atomic_load_n(&replayWallNs, __ATOMIC_RELAXED) + ns;
@@ -369,19 +360,12 @@ static void replayAdvance(uint64_t ns)
     while (targetNs > replayGrantNs) {
         __atomic_store_n(&replayWallNs, replayGrantNs, __ATOMIC_RELEASE);
         replaySendAck(1, replayGrantNs);
-        uint64_t grant = 0;
-        int n = -1;
-        while (n != (int)sizeof(grant)) {
-            fd_set fds;
-            struct timeval tv = { 1, 0 };
-            FD_ZERO(&fds);
-            FD_SET(replayCtlLink.fd, &fds);
-            if (select(replayCtlLink.fd + 1, &fds, NULL, NULL, &tv) == 1) {
-                n = recvfrom(replayCtlLink.fd, (char *)&grant, sizeof(grant), 0, NULL, NULL);
-            }
+        // Leave room for an extra byte so oversized datagrams cannot look valid.
+        uint64_t grant[2];
+        while (udpRecv(&replayCtlLink, grant, sizeof(grant), 1000) != sizeof(grant[0])) {
         }
-        if (grant > replayGrantNs) {
-            replayGrantNs = grant;
+        if (grant[0] > replayGrantNs) {
+            replayGrantNs = grant[0];
         }
     }
     __atomic_store_n(&replayWallNs, targetNs, __ATOMIC_RELEASE);
@@ -884,6 +868,11 @@ static bool receiveFdm(uint32_t timeoutMs)
     fdm.pkt.rc_packet_count = 0;
     const int n = udpRecv(&stateLink, fdm.bytes, sizeof(fdm.bytes), timeoutMs);
     if (n < (int)FDM_PACKET_SIZE_BASIC || (n < FDM_SENSOR_BYTES && n % sizeof(double) != 0)) {
+#ifdef SITL_REPLAY_WALLCLOCK
+        if (replayOn && n >= 0) {
+            replaySendAck(2, PORT_STATE);
+        }
+#endif
         return false;
     }
     // RC packets received before the reply must not change its transport.
@@ -920,6 +909,11 @@ static void* udpThread(void* data)
     while (workerRunning) {
         if (receiveFdm(100)) {
             updateState(&fdm.pkt);
+#ifdef SITL_REPLAY_WALLCLOCK
+            if (replayOn) {
+                replaySendAck(2, PORT_STATE);
+            }
+#endif
         }
     }
 
@@ -956,6 +950,11 @@ static bool receiveRc(uint32_t timeoutMs, uint32_t sent, int64_t fdmNs)
         rxUpdateUdpLinkStatus(linkPercent(rcPkt.rssi), linkPercent(rcPkt.link_quality));
         rxUpdateUdpChannels(rcPkt.channels, SIMULATOR_MAX_RC_CHANNELS);
     }
+#ifdef SITL_REPLAY_WALLCLOCK
+    if (replayOn && n >= 0) {
+        replaySendAck(2, PORT_RC);
+    }
+#endif
     return n >= 0;
 }
 
