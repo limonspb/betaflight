@@ -1032,17 +1032,17 @@ void systemInit(void)
         exit(1);
     }
 
-    ret = udpInit(&pwmLink, simulator_ip, PORT_PWM, false);
-    printf("[SITL] init PwmOut UDP link to gazebo %s:%d...%d\n", simulator_ip, PORT_PWM, ret);
+    const int pwmResult = udpInit(&pwmLink, simulator_ip, PORT_PWM, false);
+    printf("[SITL] init PwmOut UDP link to gazebo %s:%d...%d\n", simulator_ip, PORT_PWM, pwmResult);
 
-    ret = udpInit(&pwmRawLink, simulator_ip, PORT_PWM_RAW, false);
-    printf("[SITL] init PwmOut UDP link to RF9 %s:%d...%d\n", simulator_ip, PORT_PWM_RAW, ret);
+    const int rawResult = udpInit(&pwmRawLink, simulator_ip, PORT_PWM_RAW, false);
+    printf("[SITL] init PwmOut UDP link to RF9 %s:%d...%d\n", simulator_ip, PORT_PWM_RAW, rawResult);
 
-    ret = udpInit(&stateLink, sitlBindAddress, PORT_STATE, true);
-    printf("[SITL] start UDP server @%d...%d\n", PORT_STATE, ret);
+    const int stateResult = udpInit(&stateLink, sitlBindAddress, PORT_STATE, true);
+    printf("[SITL] start UDP server @%d...%d\n", PORT_STATE, stateResult);
 
-    ret = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
-    printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, ret);
+    const int rcResult = udpInit(&rcLink, sitlBindAddress, PORT_RC, true);
+    printf("[SITL] start UDP server for RC input @%d...%d\n", PORT_RC, rcResult);
 
     if (!lockstep) {
         ret = pthread_create(&udpWorker, NULL, udpThread, NULL);
@@ -1057,6 +1057,12 @@ void systemInit(void)
             exit(1);
         }
     } else {
+#if UDP_POSIX_SHM
+        if (pwmResult || rawResult || stateResult || rcResult) {
+            fprintf(stderr, "[SITL] Shared memory needs all four UDP sockets\n");
+            return;
+        }
+#endif
         udpLink_t *const links[] = { &pwmLink, &pwmRawLink, &stateLink, &rcLink };
         udpShare(links, ARRAYLEN(links));
     }

@@ -24,6 +24,12 @@
 extern "C" {
 #endif
 
+#if (defined(__linux__) || defined(__APPLE__)) && __GCC_ATOMIC_INT_LOCK_FREE == 2 && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+#define UDP_POSIX_SHM 1
+#else
+#define UDP_POSIX_SHM 0
+#endif
+
 struct udpRing_s;
 
 typedef struct {
