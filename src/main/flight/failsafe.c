@@ -48,9 +48,6 @@
 #include "flight/launch_wing.h"
 #include "flight/mixer.h"
 #include "flight/position.h"
-#if ENABLE_TAILSITTER
-#include "flight/tailsitter.h"
-#endif
 
 #include "io/beeper.h"
 
@@ -610,12 +607,7 @@ FAST_CODE_NOINLINE void failsafeUpdateState(void)
                     // needs stick input to hand control back
                     failsafeState.phase = FAILSAFE_RX_LOSS_RECOVERED;
                     reprocessState = true;
-                } else if (receivingRxData && !failsafeGcsLossActive()
-#if ENABLE_TAILSITTER && ENABLE_RESCUE_PLAN
-                    // A neutral link must not suspend the engagement deadline during a hover handoff.
-                    && (!tailsitterActive() || FLIGHT_MODE(AUTOPILOT_MODE))
-#endif
-                ) {
+                } else if (receivingRxData && !failsafeGcsLossActive()) {
                     // the RC link is back: hold the mission until the pilot takes over
                 } else if (!armed) {
                     failsafeState.phase = FAILSAFE_LANDED;

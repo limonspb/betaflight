@@ -398,8 +398,7 @@ flight_failsafe_wing_unittest_SRC := \
 		$(USER_DIR)/flight/failsafe.c \
 		$(USER_DIR)/pg/autopilot.c
 
-flight_failsafe_wing_unittest_DEFINES = \
-		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
+flight_failsafe_wing_unittest_DEFINES := \
 		USE_WING= \
 		USE_LAUNCH_WING= \
 		USE_ALTITUDE_HOLD= \
@@ -1643,7 +1642,6 @@ TEST_BASENAMES = $(TEST_SRCS:$(TEST_DIR)/%.cc=%)
 TESTS = $(TEST_BASENAMES)
 TESTS += arming_prevention_unittest.tailsitter
 TESTS += $(addprefix accgyro_spi_lsm6dsv16x_unittest.,16x 32x 320x)
-TESTS += flight_failsafe_wing_unittest.tailsitter
 TESTS += autopilot_wing_unittest.tailsitter flight_imu_unittest.tailsitter flight_plan_nav_wing_unittest.tailsitter
 TESTS += osd_unittest.tailsitter position_estimator_unittest.tailsitter
 TESTS += telemetry_mavlink_mission_unittest.tailsitter

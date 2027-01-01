@@ -491,6 +491,10 @@ static bool missionWaypointsSupported(const waypoint_t *waypoints, uint16_t coun
         if (waypointIsTransition(wp->type)) {
             transition = wp->type;
         }
+        // Without a transition or pilot opt-in, a re-upload would turn this into a wing landing.
+        if (wp->type == WAYPOINT_TYPE_VTOL_LAND && transition == WAYPOINT_TYPE_COUNT && !tailsitterConfiguredByPilot()) {
+            return false;
+        }
         if (transition == WAYPOINT_TYPE_TRANSITION_TO_CRUISE
             && (wp->type == WAYPOINT_TYPE_VTOL_LAND || wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF)) {
             return false;
@@ -788,28 +792,13 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
         return false;
     }
 
-#if ENABLE_TAILSITTER
-    // Ordinary wings historically accepted numeric VTOL aliases as plain
-    // takeoff/land. Never mix those aliases with explicit VTOL commands.
-    const bool alias = (it->command == MAV_CMD_NAV_VTOL_TAKEOFF || it->command == MAV_CMD_NAV_VTOL_LAND)
-        && !tailsitterConfigured() && it->param1 == 0 && it->param2 == 0 && it->param3 == 0 && floatIsFinite(it->param4);
-    const bool available = autopilotVtolAvailable();
-    const bool vtolTakeoff = available && !alias && it->command == MAV_CMD_NAV_VTOL_TAKEOFF;
-    const bool vtolLand = available && !alias && it->command == MAV_CMD_NAV_VTOL_LAND;
-    m.legacyVtol |= alias;
-    m.explicitVtol |= vtolTakeoff || vtolLand || it->command == MAV_CMD_DO_VTOL_TRANSITION;
-    if (m.legacyVtol && m.explicitVtol) {
-        *resultOut = MAV_MISSION_UNSUPPORTED;
-        return false;
-    }
-    if ((vtolTakeoff || vtolLand || it->command == MAV_CMD_DO_VTOL_TRANSITION)
-        && (!available || it->autocontinue != 1)) {
-        *resultOut = MAV_MISSION_UNSUPPORTED;
-        return false;
-    }
-#endif
     if (it->command == MAV_CMD_DO_VTOL_TRANSITION) {
 #if ENABLE_TAILSITTER
+        m.explicitVtol = true;
+        if (!autopilotVtolAvailable() || m.legacyVtol || it->autocontinue != 1) {
+            *resultOut = MAV_MISSION_UNSUPPORTED;
+            return false;
+        }
         if (it->frame != MAV_FRAME_MISSION && !mavlinkFrameIsGlobal(it->frame)) {
             *resultOut = MAV_MISSION_UNSUPPORTED_FRAME;
             return false;
@@ -859,25 +848,6 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
             return false;
         }
     }
-#if ENABLE_TAILSITTER
-    if (vtolTakeoff || vtolLand) {
-        const bool defaultProfile = vtolTakeoff
-            ? it->param2 == (float)VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT
-            : it->param1 == (float)NAV_VTOL_LAND_OPTIONS_DEFAULT && floatIsNan(it->param3);
-        if (!paramsAreValid(it) || !floatIsNan(it->param4) || !defaultProfile) {
-            *resultOut = MAV_MISSION_UNSUPPORTED;
-            return false;
-        }
-        *wp = (waypoint_t) {
-            .type = vtolTakeoff ? WAYPOINT_TYPE_VTOL_TAKEOFF : WAYPOINT_TYPE_VTOL_LAND,
-            .latitude = it->x,
-            .longitude = it->y,
-            .altitude = altCm,
-            .speed = speedCmS,
-        };
-        return true;
-    }
-#endif
     if (!paramsAreValid(it)) {
         *resultOut = MAV_MISSION_INVALID;
         return false;
@@ -893,6 +863,24 @@ static bool mapMavCmdToWaypoint(const mavlink_mission_item_int_t *it, uint16_t s
     // mission flies them at their defaults (as FIGURE8 does with its pattern).
     wp->vertRate = 0;
     wp->yawBehaviour = WAYPOINT_YAW_DEFAULT;
+
+#if ENABLE_TAILSITTER
+    const bool vtolTakeoff = it->command == MAV_CMD_NAV_VTOL_TAKEOFF;
+    if (vtolTakeoff || it->command == MAV_CMD_NAV_VTOL_LAND) {
+        const bool defaultProfile = vtolTakeoff
+            ? it->param2 == (float)VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT
+            : it->param1 == (float)NAV_VTOL_LAND_OPTIONS_DEFAULT && floatIsNan(it->param3);
+        if (it->autocontinue == 1 && floatIsNan(it->param4) && defaultProfile) {
+            wp->type = vtolTakeoff ? WAYPOINT_TYPE_VTOL_TAKEOFF : WAYPOINT_TYPE_VTOL_LAND;
+            return true;
+        }
+        if (m.explicitVtol) {
+            *resultOut = MAV_MISSION_UNSUPPORTED;
+            return false;
+        }
+        m.legacyVtol = true;
+    }
+#endif
 
     switch (it->command) {
     case MAV_CMD_NAV_WAYPOINT:
@@ -1185,7 +1173,7 @@ static void handleCount(const mavlink_message_t *msg)
     m.stagedSpeedCmS = 0;
 #if ENABLE_TAILSITTER
     m.legacyVtol = false;
-    m.explicitVtol = false;
+    m.explicitVtol = tailsitterConfiguredByPilot() && autopilotVtolAvailable();
 #endif
     memset(stagedSpeedItems, 0, sizeof(stagedSpeedItems));
     m.partnerSys = msg->sysid;
@@ -1234,6 +1222,20 @@ static void storeStagedMission(void)
         return;
     }
 
+#if ENABLE_TAILSITTER
+    // A later transition can opt the whole mission into VTOL. Otherwise
+    // preserve ordinary wings' takeoff and landing aliases, including NaN yaw.
+    if (!m.explicitVtol) {
+        for (unsigned i = 0; i < m.stagedCount; ++i) {
+            waypoint_t *wp = &stagedWaypoints[i];
+            if (wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF) {
+                wp->type = WAYPOINT_TYPE_TAKEOFF;
+            } else if (wp->type == WAYPOINT_TYPE_VTOL_LAND) {
+                wp->type = WAYPOINT_TYPE_LAND;
+            }
+        }
+    }
+#endif
     if (!missionWaypointsSupported(stagedWaypoints, m.stagedCount)) {
         abortUpload(MAV_MISSION_UNSUPPORTED);
         return;

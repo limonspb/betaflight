@@ -144,6 +144,8 @@ TEST_F(TailsitterTest, MissionOnlyTakeoffKeepsItsFrameUntilAFlightCommand)
     vtolPlan = verticalTakeoff = true;
     EXPECT_FALSE(tailsitterHoverRequested()); // The assigned switch is off.
     tailsitterSetSwitchAssigned(false);
+    EXPECT_TRUE(tailsitterConfigured());
+    EXPECT_FALSE(tailsitterConfiguredByPilot());
     EXPECT_EQ(ARMING_DISABLED_ANGLE, tailsitterArmingBlocker(now));
     orient(90);
     step();

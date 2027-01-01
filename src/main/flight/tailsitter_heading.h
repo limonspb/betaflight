@@ -34,8 +34,6 @@
 #define TS_ACQUIRE_MAX_TRAVEL_M 30.0f
 #define TS_ACQUIRE_TIMEOUT_US   8000000
 
-bool imuTailsitterHeadingCoasting(void);
-void imuRejectTailsitterHeading(void);
 void imuSetTailsitterHeadingRecovery(bool active);
 bool imuTailsitterHeadingRecoveryActive(void);
 float imuTailsitterHeadingRecoveryPitchDeg(void);

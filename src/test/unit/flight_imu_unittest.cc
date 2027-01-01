@@ -1057,7 +1057,6 @@ TEST_F(TailsitterHeadingTest, VerticalCompassConvergesAndStaleReadingsExpire)
     EXPECT_EQ(200, debug[3]);
     EXPECT_EQ(2, debug[1]);
     EXPECT_EQ(0, debug[6]);
-    EXPECT_TRUE(imuTailsitterHeadingCoasting());
     const int uncertainty = debug[2];
     coast(1, true, false);
     EXPECT_NEAR(uncertainty, debug[2], 1);
@@ -1226,7 +1225,7 @@ TEST_F(TailsitterHeadingTest, HeadingUncertaintyGrowsThroughoutSlowDriftAndReset
         EXPECT_EQ(seconds * 10, debug[3]);
         EXPECT_GE(debug[2], uncertainty);
         EXPECT_LE(debug[2] - uncertainty, 2);
-        EXPECT_TRUE(imuTailsitterHeadingCoasting());
+        EXPECT_EQ(2, debug[1]);
         EXPECT_TRUE(imuIsHeadingValid());
         uncertainty = debug[2];
     }
@@ -1242,7 +1241,6 @@ TEST_F(TailsitterHeadingTest, HeadingUncertaintyGrowsThroughoutSlowDriftAndReset
     EXPECT_EQ(1, debug[0]);
     EXPECT_EQ(1, debug[1]);
     EXPECT_TRUE(imuIsHeadingValid());
-    EXPECT_FALSE(imuTailsitterHeadingCoasting());
     EXPECT_EQ(50, debug[2]); // compass
 }
 
@@ -1265,12 +1263,11 @@ TEST_F(TailsitterHeadingTest, SlowYawAndBiasAreIndistinguishableUntilAnIndepende
         testGyroDps[X] = cosf(trim) * (actualDps + biasDps);
         testGyroDps[Z] = sinf(trim) * (actualDps + biasDps);
         coast(3000);
-        EXPECT_TRUE(imuTailsitterHeadingCoasting());
+        EXPECT_EQ(2, debug[1]);
         EXPECT_NEAR_DEG(-15, 0.1f * imuControlAttitude().values.yaw, 0.25f);
         EXPECT_NEAR(241, debug[2], 1); // same uncertainty for all three motion histories
         coast(3500);
         EXPECT_FALSE(imuIsHeadingValid());
-        EXPECT_FALSE(imuTailsitterHeadingCoasting());
         EXPECT_EQ(450, debug[2]);
         EXPECT_EQ(3, debug[1]);
         EXPECT_NEAR_DEG(-32.5f, 0.1f * imuControlAttitude().values.yaw, 0.25f);
@@ -1327,35 +1324,20 @@ TEST_F(TailsitterHeadingTest, ContradictoryCompassAndGyroLossRequireRequalificat
     EXPECT_TRUE(imuIsHeadingValid());
     imuInit();
     EXPECT_FALSE(imuIsHeadingValid());
-    EXPECT_FALSE(imuTailsitterHeadingCoasting());
 }
 
-TEST_F(TailsitterHeadingTest, NavigationCanRejectAnUncorroboratedHeading)
+TEST_F(TailsitterHeadingTest, CompassDisagreementIncreasesUncertainty)
 {
     testCompassReady = true;
     mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
     coast(100);
     ASSERT_TRUE(imuIsHeadingValid());
-    EXPECT_FALSE(imuTailsitterHeadingCoasting());
-    imuRejectTailsitterHeading();
-    ASSERT_TRUE(imuIsHeadingValid());
 
     const float error = DEGREES_TO_RADIANS(30);
     mag.magADC = {{ -0.7f, sinf(error), -cosf(error) }};
     coast(1);
-    EXPECT_TRUE(imuTailsitterHeadingCoasting());
-    EXPECT_NEAR(318, debug[2], 1); // uncertainty from the 30 degree disagreement
-    imuRejectTailsitterHeading();
-    EXPECT_FALSE(imuIsHeadingValid());
-    EXPECT_FALSE(imuTailsitterHeadingCoasting());
-
-    mag.magADC = {{ -0.7f, 0.0f, -1.0f }};
-    coast(30);
-    EXPECT_FALSE(imuIsHeadingValid());
-    EXPECT_EQ(450, debug[2]);
-    coast(30);
-    EXPECT_TRUE(imuIsHeadingValid());
-    EXPECT_EQ(50, debug[2]);
+    EXPECT_EQ(2, debug[1]);
+    EXPECT_NEAR(318, debug[2], 1);
 }
 
 TEST_F(TailsitterHeadingTest, CruiseContradictionAndDisarmDoNotCarryTrust)
