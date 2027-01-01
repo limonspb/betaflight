@@ -63,6 +63,7 @@ float tailsitterReferenceAngleDeg(void);
 uint32_t tailsitterArmingBlocker(timeUs_t now);
 bool tailsitterUsesHoverFrame(void);
 void tailsitterSetSwitchAssigned(bool assigned);
+bool tailsitterConfiguredByPilot(void);
 bool tailsitterConfigured(void);
 bool tailsitterHoverRequested(void);
 // Navigation may request an attitude only while an upstream navigation mode owns the aircraft.

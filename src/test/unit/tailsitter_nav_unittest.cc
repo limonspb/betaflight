@@ -104,9 +104,6 @@ static float wingWeight, rollDeg, pitchDeg, yawRate, throttleCmd;
 const positionEstimate3d_t *positionEstimatorGetEstimate(void) { return &estimate; }
 float getAltitudeCmControl(void) { return estimate.position.v[ENU_U]; }
 float getAltitudeDerivativeControl(void) { return estimate.velocity.v[ENU_U]; }
-static bool coasting;
-bool imuTailsitterHeadingCoasting(void) { return coasting; }
-void imuRejectTailsitterHeading(void) { headingValid = false; }
 bool imuIsHeadingValid(void) { return headingValid; }
 bool imuAttitudeIsFresh(timeUs_t) { return attitudeFresh; }
 static bool dwellPending, recovering;
@@ -170,7 +167,7 @@ protected:
         climbActive = false;
         sticks = {};
         rate = wingWeight = 0;
-        dwellPending = coasting = recovering = false;
+        dwellPending = recovering = false;
         headingValid = attitudeFresh = true;
         estimate = {};
         estimate.position.z = 1000;

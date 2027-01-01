@@ -56,6 +56,7 @@ static bool testFlightPlanActive;
 static flightPlanNavState_e testFlightPlanState;
 static bool testRescueActive;
 static bool testRescueStages;
+static bool testRescueStaged;
 static int rescueStagings;
 static bool testAwaitingThrow;
 static bool testAltHoldActive;
@@ -80,6 +81,7 @@ protected:
         testFlightPlanState = FP_NAV_TARGETING;
         testRescueActive = false;
         testRescueStages = true;
+        testRescueStaged = false;
         rescueStagings = 0;
         testAwaitingThrow = false;
         testAltHoldActive = false;
@@ -128,44 +130,25 @@ protected:
     }
 };
 
-#if ENABLE_TAILSITTER
-extern "C" {
-#include "flight/tailsitter.h"
-bool tailsitterActive(void) { return true; }
-bool tailsitterUsesHoverFrame(void) { return true; }
-void tailsitterSetSwitchAssigned(bool) {}
-bool rxAreFlightChannelsValid(void) { return failsafeIsReceivingRxData(); }
-}
-
-TEST_F(FlightFailsafeWingTest, NeutralLinkCannotExtendABlockedHoverRescue)
+TEST_F(FlightFailsafeWingTest, NeutralLinkCannotExtendBlockedRescue)
 {
     failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
     loseRx(THROTTLE_HIGH);
     ASSERT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
-    // The signal returns with centered sticks, but the mode never engages.
-    sysTickUptime += 1100;
-    failsafeOnValidDataReceived();
-    ASSERT_TRUE(failsafeIsReceivingRxData());
-    failsafeUpdateState();
-    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
-    EXPECT_FALSE(failsafeIsActive());
-    EXPECT_EQ(0, disarmCalls);
-}
-
-TEST_F(FlightFailsafeWingTest, NeutralLinkKeepsAnEngagedHoverRescue)
-{
-    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
-    loseRx(THROTTLE_HIGH);
-    ENABLE_FLIGHT_MODE(AUTOPILOT_MODE);
-    testFlightPlanActive = testRescueActive = true;
-    sysTickUptime += 1100;
+    sysTickUptime += 900;
     failsafeOnValidDataReceived();
     ASSERT_TRUE(failsafeIsReceivingRxData());
     failsafeUpdateState();
     EXPECT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
-    EXPECT_TRUE(failsafeIsActive());
+
+    sysTickUptime += 100;
+    failsafeOnValidDataReceived();
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
+    EXPECT_FALSE(failsafeIsActive());
+    EXPECT_FALSE(testRescueStaged);
+    EXPECT_EQ(0, disarmCalls);
 }
-#endif
 
 TEST_F(FlightFailsafeWingTest, AltitudeHoldFliesItsOwnThrottleSoALowStickIsNoReasonToDisarm)
 {
@@ -325,7 +308,14 @@ bool flightPlanNavIsRescuePlanActive(void) { return testRescueActive; }
 bool flightPlanNavStageRescuePlan(void)
 {
     rescueStagings++;
+    testRescueStaged = testRescueStages;
     return testRescueStages;
+}
+
+bool flightPlanNavIsRescueStaged(void) { return testRescueStaged; }
+void flightPlanNavCancelStagedRescue(void)
+{
+    testRescueStaged = false;
 }
 void beeperConfirmationBeeps(uint8_t) {}
 bool crashRecoveryModeActive(void) { return false; }

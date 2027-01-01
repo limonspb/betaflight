@@ -130,9 +130,6 @@ bool tailsitterPositionControl(timeUs_t now)
     commandSequence = activeSequence();
     positionValid = hoverPositionControl() && floatIsFinite(hoverAngle[AI_ROLL])
         && floatIsFinite(hoverAngle[AI_PITCH]) && floatIsFinite(hoverYawRate());
-    if (!positionValid && imuTailsitterHeadingCoasting()) {
-        imuRejectTailsitterHeading();
-    }
     const float limit = MIN(tailsitterConfig()->hoverAngleDeg, autopilotConfig()->maxAngle);
     if (positionValid && !turned && FLIGHT_MODE(AUTOPILOT_MODE) && fabsf(hoverAngle[AI_PITCH]) >= 0.95f * limit
         && cmd->active && !cmd->completed && cmd->track == NAV_TRACK_POINT && cmd->fixedTarget && !tailsitterLandingActive()

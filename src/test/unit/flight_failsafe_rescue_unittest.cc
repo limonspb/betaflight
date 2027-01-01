@@ -107,6 +107,8 @@ extern "C" {
     extern int testStageRescuePlanCalls;
 }
 
+static bool testRescueStaged;
+
 class FlightFailsafeRescueTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -120,6 +122,7 @@ protected:
         testFlightPlanState = FP_NAV_IDLE;
         testStageRescuePlanResult = true;
         testStageRescuePlanCalls = 0;
+        testRescueStaged = false;
         throttleStatus = THROTTLE_HIGH;
 
         failsafeInit();
@@ -139,6 +142,7 @@ protected:
     }
 
     void startMission() {
+        testRescueStaged = false;
         ENABLE_FLIGHT_MODE(AUTOPILOT_MODE);
         testFlightPlanActive = true;
         testFlightPlanState = FP_NAV_TARGETING;
@@ -199,6 +203,45 @@ TEST_F(FlightFailsafeRescueTest, EngageGraceHonoured)
     // Past the grace deadline: degrade to auto-landing (GPS_RESCUE remapped).
     tickLinkStillDown(200);
     EXPECT_EQ(FAILSAFE_LANDING, failsafePhase());
+    EXPECT_FALSE(testRescueStaged);
+}
+
+TEST_F(FlightFailsafeRescueTest, PilotTakeoverCancelsPendingRescue)
+{
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
+    loseRxIntoStage2();
+    ASSERT_TRUE(testRescueStaged);
+    sysTickUptime += 900;
+    failsafeOnValidDataReceived();
+    testSticksActive = true;
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
+    EXPECT_FALSE(testRescueStaged);
+}
+
+TEST_F(FlightFailsafeRescueTest, NeutralLinkKeepsRescueThatEngagesDuringGrace)
+{
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
+    loseRxIntoStage2();
+    ASSERT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    sysTickUptime += 900;
+    failsafeOnValidDataReceived();
+    ASSERT_TRUE(failsafeIsReceivingRxData());
+    failsafeUpdateState();
+    ASSERT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+
+    startMission();
+    sysTickUptime += 200;
+    failsafeOnValidDataReceived();
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    DISABLE_FLIGHT_MODE(AUTOPILOT_MODE);
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    ENABLE_FLIGHT_MODE(AUTOPILOT_MODE);
+    testSticksActive = true;
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
 }
 
 TEST_F(FlightFailsafeRescueTest, AbortFallsBackToAutoLandingNotRescue)
@@ -315,7 +358,14 @@ int testStageRescuePlanCalls = 0;
 bool flightPlanNavStageRescuePlan(void)
 {
     testStageRescuePlanCalls++;
+    testRescueStaged = testStageRescuePlanResult;
     return testStageRescuePlanResult;
+}
+
+bool flightPlanNavIsRescueStaged(void) { return testRescueStaged; }
+void flightPlanNavCancelStagedRescue(void)
+{
+    testRescueStaged = false;
 }
 
 void beeperConfirmationBeeps(uint8_t beepCount) { UNUSED(beepCount); }

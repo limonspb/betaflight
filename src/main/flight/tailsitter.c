@@ -191,13 +191,19 @@ void tailsitterSetSwitchAssigned(bool assigned)
     hoverSwitchAssigned = assigned;
 }
 
-bool tailsitterConfigured(void)
+bool tailsitterConfiguredByPilot(void)
 {
     bool configured = hoverSwitchAssigned;
 #if ENABLE_RESCUE_PLAN
     // Track heading in cruise before Rescue can request a switchless pull-up.
     configured = configured || tailsitterConfig()->gpsRescueVtolLand;
 #endif
+    return configured;
+}
+
+bool tailsitterConfigured(void)
+{
+    bool configured = tailsitterConfiguredByPilot();
 #if ENABLE_FLIGHT_PLAN
     // Replacing a stored plan in flight must not drop a live hover.
     configured = configured || flightPlanNavUsesVtol() || (ARMING_FLAG(ARMED) && tailsitterActive());

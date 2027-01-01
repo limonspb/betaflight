@@ -147,20 +147,6 @@ static void invalidateHeading(void)
     heading.dwell = 0.0f;
 }
 
-bool imuTailsitterHeadingCoasting(void)
-{
-    return heading.status == HEADING_COASTING && tailsitterHeadingValid(micros());
-}
-
-void imuRejectTailsitterHeading(void)
-{
-    // Navigation may reject a propagated bearing after a sustained wrong-way
-    // response. A newly qualified independent observation takes precedence.
-    if (heading.status == HEADING_COASTING) {
-        invalidateHeading();
-    }
-}
-
 #if defined(USE_MAG) || defined(USE_GPS)
 static void checkHeadingDisagreement(float residualSq, float referenceSq)
 {

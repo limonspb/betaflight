@@ -37,7 +37,7 @@ extern "C" {
     #include "flight/autopilot_wing.h"
     #include "flight/tailsitter.h"
     static bool s_tailsitterAvailable, s_tailsitterConfigured;
-    bool tailsitterConfigured(void) { return s_tailsitterConfigured; }
+    bool tailsitterConfiguredByPilot(void) { return s_tailsitterConfigured; }
     bool autopilotVtolAvailable(void) { return s_tailsitterAvailable; }
     uint16_t flightPlanNavHoverOrbitPeriodDs(uint16_t) { return 425; }
 #endif
@@ -963,6 +963,29 @@ TEST_F(MavlinkMissionTest, UnassignedWingKeepsNumericAliasesSeparateFromExplicit
     EXPECT_EQ(WAYPOINT_TYPE_TRANSITION_TO_HOVER, plan->waypoints[0].type);
 }
 
+TEST_F(MavlinkMissionTest, UnassignedWingUsesTransitionsToDistinguishVtolFromLegacyCommands)
+{
+    const float unspecified = std::numeric_limits<float>::quiet_NaN();
+    s_tailsitterConfigured = false;
+    const auto *plan = flightPlanConfig();
+    sendCount(2);
+    sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 2, unspecified, 100, 200, 125.0f, unspecified, VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT, unspecified);
+    sendItem(1, MAV_CMD_DO_VTOL_TRANSITION, 2, MAV_VTOL_STATE_FW);
+    ASSERT_EQ(2, plan->waypointCount);
+    EXPECT_EQ(WAYPOINT_TYPE_VTOL_TAKEOFF, plan->waypoints[0].type);
+    EXPECT_EQ(WAYPOINT_TYPE_TRANSITION_TO_CRUISE, plan->waypoints[1].type);
+
+    for (const float approach : {0.0f, unspecified}) {
+        sendCount(2);
+        sendItem(0, MAV_CMD_NAV_VTOL_TAKEOFF, 2, unspecified, 100, 200, 125.0f, unspecified, VTOL_TRANSITION_HEADING_VEHICLE_DEFAULT, unspecified);
+        sendItem(1, MAV_CMD_NAV_VTOL_LAND, 2, 0, 300, 400, 100.0f, unspecified, 0, approach);
+        ASSERT_EQ(2, plan->waypointCount);
+        EXPECT_EQ(WAYPOINT_TYPE_TAKEOFF, plan->waypoints[0].type);
+        EXPECT_EQ(WAYPOINT_TYPE_LAND, plan->waypoints[1].type);
+    }
+    EXPECT_EQ(3, s_saveCalls);
+}
+
 TEST_F(MavlinkMissionTest, UnsupportedTailSitterActionsKeepTheStoredPlan)
 {
     const float unspecified = std::numeric_limits<float>::quiet_NaN();
@@ -1094,6 +1117,23 @@ TEST_F(MavlinkMissionTest, HoverFigureEightCannotBeDownloadedAsAnOrdinaryLoiter)
     const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
     ASSERT_NE(ack, nullptr);
     EXPECT_EQ(mavlink_msg_mission_ack_get_type(ack), MAV_MISSION_UNSUPPORTED);
+}
+
+TEST_F(MavlinkMissionTest, UnassignedWingCannotDownloadAVerticalLandingAsAnOrdinaryLanding)
+{
+    s_tailsitterConfigured = false;
+    flightPlanConfig_t *plan = flightPlanConfigMutable();
+    plan->waypointCount = 1;
+    plan->waypoints[0] = makeWaypoint(100, 200, 12500, WAYPOINT_TYPE_VTOL_LAND);
+
+    mavlink_message_t request;
+    mavlink_msg_mission_request_list_pack(GCS_SYS, GCS_COMP, &request, 1, 0, MAV_MISSION_TYPE_MISSION);
+    feed(request);
+    EXPECT_EQ(countOfType(MAVLINK_MSG_ID_MISSION_COUNT), 0);
+    const mavlink_message_t *ack = lastOfType(MAVLINK_MSG_ID_MISSION_ACK);
+    ASSERT_NE(ack, nullptr);
+    EXPECT_EQ(MAV_MISSION_UNSUPPORTED, mavlink_msg_mission_ack_get_type(ack));
+    EXPECT_EQ(WAYPOINT_TYPE_VTOL_LAND, plan->waypoints[0].type);
 }
 
 TEST_F(MavlinkMissionTest, HoverOnlyTakeoffCannotBeDownloadedAsAutomaticChangeover)
