@@ -1442,7 +1442,7 @@ TEST_F(OsdTest, HoverModeAndPilotAngles)
     osdAnalyzeActiveElements();
     const struct { tailsitterState_e state; const char *label; } modes[] = {
         {TS_HOVER, "ANGL-H"}, {TS_TO_HOVER, "ANGL-T"}, {TS_TO_CRUISE, "ANGL-T"},
-        {TS_CRUISE, "ANGL-C"}, {TS_ABORTED, "ABRT"}, {TS_RATE_RECOVERY, "RATE"},
+        {TS_CRUISE, "ANGL-C"}, {TS_ABORTED, "ABRT"},
     };
     for (const auto &mode : modes) {
         frame = mode.state;

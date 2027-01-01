@@ -160,7 +160,8 @@ void tailsitterNavReset(void)
 bool tailsitterNavUpdate(timeUs_t now, timeUs_t intervalUs, const hoverTarget_t *target, float *throttle)
 {
     const positionEstimate3d_t *est = positionEstimatorGetEstimate();
-    if (!est->isValidZ || !imuAttitudeIsFresh(now) || !floatIsFinite(rMat.m[NWU_U][X]) || !floatIsFinite(rMat.m[NWU_U][Z])
+    vector3_t up;
+    if (!est->isValidZ || !imuReadUp(now, &up)
         || !floatIsFinite(getAltitudeCmControl()) || !floatIsFinite(getAltitudeDerivativeControl())
         || !floatIsFinite(getAltitudeAccelerationControl()) || !floatIsFinite(target->altitudeM)
         || !floatIsFinite(target->climbMps) || !floatIsFinite(target->rateLimitMps)) {

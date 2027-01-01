@@ -300,6 +300,22 @@ TEST_F(TailsitterNavTest, HoverLegLimitsInheritedDescentAndResetsOnNextLeg)
     EXPECT_FLOAT_EQ(-500, positionNavGetTargetVelocityCmS().z);
 }
 
+TEST_F(TailsitterNavTest, LandingNeedsValidAttitudeToUpdateThrottle)
+{
+    rate = 200;
+    ASSERT_TRUE(step());
+    const float lastThrottle = throttle;
+    const float lastTarget = autopilotLandingTargetAltitudeCm();
+    rMat.m[NWU_U][X] = .8f;
+    EXPECT_FALSE(step());
+    EXPECT_FALSE(commandSent);
+    EXPECT_FLOAT_EQ(lastThrottle, throttle);
+    EXPECT_FLOAT_EQ(lastTarget, autopilotLandingTargetAltitudeCm());
+    orient(90, 0);
+    ASSERT_TRUE(step());
+    EXPECT_LT(autopilotLandingTargetAltitudeCm(), lastTarget);
+}
+
 TEST_F(TailsitterNavTest, NativeLandingRampResetsAfterRelease)
 {
     rate = 200;
