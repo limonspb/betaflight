@@ -970,7 +970,9 @@ static uint8_t applyMavCustomMode(uint32_t customMode, uint32_t senderSysid)
 
 #if ENABLE_FLIGHT_PLAN
     if (box == BOXAUTOPILOT) {
-        flightPlanNavLeaveGuided();
+        if (!flightPlanNavLeaveGuided()) {
+            return MAV_RESULT_DENIED;
+        }
     } else {
         flightPlanNavCancelGuided();
     }

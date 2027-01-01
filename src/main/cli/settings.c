@@ -116,6 +116,7 @@
 #include "pg/rx_spi_cc2500.h"
 #include "pg/rx_spi_expresslrs.h"
 #include "pg/sdcard.h"
+#include "pg/tailsitter.h"
 #include "pg/vcd.h"
 #include "pg/vtx_io.h"
 #include "pg/usb.h"
@@ -606,6 +607,11 @@ const char* const lookupTableYawType[] = {
 static const char * const lookupTableLoiterDirection[] = {
     "RIGHT", "LEFT",
 };
+#if ENABLE_TAILSITTER
+static const char * const lookupTableTailsitterPilotOrientation[] = {
+    "BELLY", "LEFT_WING", "RIGHT_WING",
+};
+#endif
 #endif // USE_WING
 
 #ifdef USE_TRANSPONDER
@@ -786,6 +792,9 @@ const lookupTableEntry_t lookupTables[] = {
     LOOKUP_TABLE_ENTRY(lookupTableTpaSpeedType),
     LOOKUP_TABLE_ENTRY(lookupTableYawType),
     LOOKUP_TABLE_ENTRY(lookupTableLoiterDirection),
+#if ENABLE_TAILSITTER
+    LOOKUP_TABLE_ENTRY(lookupTableTailsitterPilotOrientation),
+#endif
 #endif // USE_WING
 #ifdef USE_TRANSPONDER
     LOOKUP_TABLE_ENTRY(lookupTableTransponderProvider),
@@ -1294,6 +1303,15 @@ const clivalue_t valueTable[] = {
     { "launch_abort_deadband",      VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 5, 50 }, PG_LAUNCH_WING_CONFIG, offsetof(launchWingConfig_t, abortDeadbandPercent) },
     { "launch_abort_angle",         VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 90 }, PG_LAUNCH_WING_CONFIG, offsetof(launchWingConfig_t, abortAngleDeg) },
 #endif // USE_WING && USE_LAUNCH_WING
+
+#if ENABLE_TAILSITTER
+    { PARAM_NAME_TAILSITTER_THRUST_TRIM, VAR_INT8 | MASTER_VALUE, .config.minmax = { TAILSITTER_THRUST_TRIM_MIN, TAILSITTER_THRUST_TRIM_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, thrustTrimDeg) },
+    { PARAM_NAME_TAILSITTER_HOVER_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_HOVER_ANGLE_MIN, TAILSITTER_HOVER_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, hoverAngleDeg) },
+    { PARAM_NAME_TAILSITTER_KNIFE_EDGE_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_KNIFE_EDGE_ANGLE_MIN, TAILSITTER_KNIFE_EDGE_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, knifeEdgeAngleDeg) },
+    { PARAM_NAME_TAILSITTER_PILOT_ORIENTATION, VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_TAILSITTER_PILOT_ORIENTATION }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, pilotOrientation) },
+    { PARAM_NAME_TAILSITTER_RATE_TO_HOVER, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_HOVER_MIN, TAILSITTER_RATE_TO_HOVER_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToHoverDps) },
+    { PARAM_NAME_TAILSITTER_RATE_TO_CRUISE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_CRUISE_MIN, TAILSITTER_RATE_TO_CRUISE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToCruiseDps) },
+#endif
 
 #ifdef USE_WING
 // PG_AUTOPILOT_WING

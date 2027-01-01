@@ -144,4 +144,7 @@ const char * const debugModeNames[DEBUG_COUNT] = {
     [DEBUG_UART_BIDIR] = "UART_BIDIR",
     [DEBUG_PB04] = "PB04",
     [DEBUG_MSP_DISPLAYPORT] = "MSP_DISPLAYPORT",
+#if ENABLE_TAILSITTER
+    [DEBUG_TAILSITTER] = "TAILSITTER",
+#endif
 };

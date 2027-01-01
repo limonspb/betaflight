@@ -547,6 +547,24 @@
 #if !(defined(USE_WING) && defined(USE_LAUNCH_WING))
     0x6631, // launch_abort_angle
 #endif
+#if !ENABLE_TAILSITTER
+    0x4244, // tailsitter_thrust_trim
+#endif
+#if !ENABLE_TAILSITTER
+    0x5b6e, // tailsitter_hover_angle
+#endif
+#if !ENABLE_TAILSITTER
+    0xfe53, // tailsitter_knife_edge_angle
+#endif
+#if !ENABLE_TAILSITTER
+    0x00ed, // tailsitter_pilot_orientation
+#endif
+#if !ENABLE_TAILSITTER
+    0xff37, // tailsitter_rate_to_hover
+#endif
+#if !ENABLE_TAILSITTER
+    0xa523, // tailsitter_rate_to_cruise
+#endif
 #if !defined(USE_WING)
     0x7e12, // ap_wing_cruise_throttle
 #endif
