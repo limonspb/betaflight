@@ -68,7 +68,7 @@ extern "C" {
     attitudeEulerAngles_t imuControlAttitude(void) { return attitude; }
     float getAltitudeAccelerationControl(void) { return 0; }
     bool positionNavTargetReached(void) { return false; }
-    static bool configured, recovery, failed;
+    static bool configured, failed;
     static hoverTarget_t target;
     bool isFixedWing(void) { return true; }
     bool rxAreFlightChannelsValid(void) { return true; }
@@ -79,7 +79,6 @@ extern "C" {
     bool tailsitterHoverControlled(timeUs_t) { return tailsitterActive(); }
     bool tailsitterTiltExceeded(timeUs_t, uint8_t) { return false; }
     bool tailsitterNavFailed(void) { return failed; }
-    bool tailsitterRateRecovery(void) { return recovery; }
     bool imuIsHeadingValid(void) { return true; }
     timeUs_t imuAttitudeSampleTimeUs(void) { return micros(); }
     void imuSetTailsitterHeadingRecovery(bool) {}
@@ -217,7 +216,7 @@ static void resetForTest(void)
     testDisarms = 0;
 #if ENABLE_TAILSITTER
     *tailsitterConfigMutable() = {};
-    configured = failed = recovery = false;
+    configured = failed = false;
     tailsitterLandingReset();
     target = {};
 #endif
@@ -1966,12 +1965,6 @@ TEST(AutopilotWingTest, PilotHoldKeepsCollectiveThroughMissingGuidance)
     EXPECT_FLOAT_EQ(23, target.altitudeM);
     EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
     EXPECT_TRUE(autopilotThrottleValid());
-    recovery = true;
-    runVertical(2400, 1);
-    EXPECT_FLOAT_EQ(24, target.altitudeM);
-    EXPECT_TRUE(autopilotThrottleValid());
-    EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
-    recovery = false;
     failed = true;
     EXPECT_TRUE(autopilotThrottleValid());
     EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
@@ -1985,10 +1978,10 @@ TEST(AutopilotWingTest, PilotHoldKeepsCollectiveThroughMissingGuidance)
     EXPECT_FLOAT_EQ(0.52f, getAutopilotThrottle());
 }
 
-TEST(AutopilotWingTest, RecoveryNearHomeCannotTriggerWingTouchdown)
+TEST(AutopilotWingTest, HoverNearHomeCannotTriggerWingTouchdown)
 {
     engageAltHold();
-    configured = recovery = true;
+    configured = true;
     armingFlags = ARMED;
     testEstimate.isValidZ = true;
     testAltitudeCm = 400;

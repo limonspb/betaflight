@@ -31,7 +31,7 @@
 struct pidProfile_s;
 
 typedef enum {
-    TS_CRUISE, TS_TO_HOVER, TS_HOVER, TS_TO_CRUISE, TS_ABORTED, TS_RATE_RECOVERY
+    TS_CRUISE, TS_TO_HOVER, TS_HOVER, TS_TO_CRUISE, TS_ABORTED
 } tailsitterState_e;
 
 #define TAILSITTER_NAV_TIMEOUT_US 150000
@@ -51,7 +51,6 @@ typedef enum {
     TAILSITTER_RC_NORMAL,
     TAILSITTER_RC_HOVER,
     TAILSITTER_RC_ASSISTED,
-    TAILSITTER_RC_RECOVERY,
 } tailsitterRcFrame_e;
 
 tailsitterRcFrame_e tailsitterRcFrame(void);
@@ -74,7 +73,6 @@ bool tailsitterTiltExceeded(timeUs_t now, uint8_t degrees);
 bool tailsitterInCruise(void);
 bool tailsitterTransitionTarget(bool *hover);
 bool tailsitterNavFailed(void);
-bool tailsitterRateRecovery(void);
 bool tailsitterTakeLaunchBearing(timeUs_t now, vector2_t *bearing);
 bool tailsitterActive(void);
 float tailsitterForwardFlightWeight(void);

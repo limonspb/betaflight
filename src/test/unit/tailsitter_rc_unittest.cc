@@ -760,7 +760,7 @@ TEST_F(TailsitterLinkTest, GapPausesEitherRotationBeforeTheNextOuterLoop)
     }
 }
 
-TEST_F(TailsitterLinkTest, HeldRollDoesNotBecomeYawWhenAngleRecovers)
+TEST_F(TailsitterLinkTest, InvalidAttitudeDoesNotRemapHeldRoll)
 {
     rcRaw[AUX1] = rcRaw[AUX2] = 1900;
     receive(1010, true);
@@ -768,34 +768,19 @@ TEST_F(TailsitterLinkTest, HeldRollDoesNotBecomeYawWhenAngleRecovers)
     rcRaw[ROLL] = 1990;
     receive(1020, true);
     tick(1020125);
-    ASSERT_LT(command.rate.z, -150);
+    ASSERT_EQ(TAILSITTER_RC_ASSISTED, tailsitterRcFrame());
+    EXPECT_FLOAT_EQ(0, vector3NormSq(&command.rate));
     rMat.m[NWU_U][X] = 1;
     tick(1030000);
     EXPECT_NEAR(0, command.rate.x, .01f);
-    tick(1030125);
-    EXPECT_NEAR(0, command.rate.x, .01f);
     EXPECT_LT(command.rate.z, -50);
-}
-
-TEST_F(TailsitterLinkTest, InvalidAttitudeKeepsRateAxesThroughHoldAndSetUntilDisarm)
-{
-    rcRaw[AUX1] = rcRaw[AUX2] = 1900;
-    receive(1010, true);
     rMat.m[NWU_U][X] = NAN;
-    rcRaw[ROLL] = 1990;
-    receive(1020, true);
-    tick(1020125);
-    ASSERT_EQ(TAILSITTER_RC_RECOVERY, tailsitterRcFrame());
-    rxFailsafeChannelConfigsMutable(ROLL)->mode = RX_FAILSAFE_MODE_SET;
-    rxFailsafeChannelConfigsMutable(ROLL)->step = CHANNEL_VALUE_TO_RXFAIL_STEP(1000);
     receive(1180, false);
     EXPECT_FLOAT_EQ(1, command.weight);
-    EXPECT_LT(command.rate.z, -150);
-    receive(1330, false);
-    EXPECT_EQ(TAILSITTER_RC_RECOVERY, tailsitterRcFrame());
-    EXPECT_GT(command.rate.z, 150);
+    EXPECT_EQ(TAILSITTER_RC_ASSISTED, tailsitterRcFrame());
+    EXPECT_FLOAT_EQ(0, vector3NormSq(&command.rate));
     armingFlags = 0;
-    tick(1330125);
+    tick(1180125);
     EXPECT_FALSE(tailsitterActive());
     EXPECT_FLOAT_EQ(0, command.weight);
 }

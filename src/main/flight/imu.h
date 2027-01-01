@@ -97,6 +97,19 @@ bool imuQuaternionHeadfreeOffsetSet(void);
 void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v);
 #if ENABLE_TAILSITTER
 bool imuAttitudeIsFresh(timeUs_t now);
+
+static inline bool imuReadUp(timeUs_t now, vector3_t *up)
+{
+    if (!imuAttitudeIsFresh(now)) {
+        return false;
+    }
+    for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
+        up->v[i] = rMat.m[NWU_U][i];
+    }
+    const float normSq = vector3NormSq(up);
+    return floatIsFinite(normSq) && normSq > 0.98f && normSq < 1.02f;
+}
+
 timeUs_t imuAttitudeSampleTimeUs(void);
 attitudeEulerAngles_t imuControlAttitude(void);
 attitudeEulerAngles_t imuPilotAttitude(void);

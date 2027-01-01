@@ -1292,15 +1292,13 @@ static void osdElementFlymode(osdElementParms_t *element)
     if (tailsitterConfigured()) {
         const tailsitterState_e state = tailsitterState();
         if (!FLIGHT_MODE(FAILSAFE_MODE)) {
-            if (state == TS_RATE_RECOVERY) {
-                strcpy(element->buff, "RATE");
-            } else if (state == TS_ABORTED || tailsitterNavFailed()) {
+            if (state == TS_ABORTED || tailsitterNavFailed()) {
                 strcpy(element->buff, "ABRT");
             } else if (tailsitterHoldUnavailable()) {
                 strcpy(element->buff, "LOSS");
             }
         }
-        if (state != TS_RATE_RECOVERY && state != TS_ABORTED) {
+        if (state != TS_ABORTED) {
             strcat(element->buff, state == TS_HOVER ? "-H" : state == TS_CRUISE ? "-C" : "-T");
         }
     }

@@ -52,7 +52,7 @@
 #include "sensors/gyro.h"
 
 typedef enum {
-    TS_OK, TS_SENSOR, TS_CONFLICT, TS_RX, TS_STICK, TS_STALLED = 6
+    TS_OK, TS_CONFLICT = 2, TS_RX, TS_STICK, TS_STALLED = 6
 } tailsitterExit_e;
 
 #define HANDOFF_ANGLE_DEG 10
@@ -164,11 +164,6 @@ bool tailsitterTransitionTarget(bool *hover)
     return ts.state == TS_TO_HOVER || ts.state == TS_TO_CRUISE;
 }
 
-bool tailsitterRateRecovery(void)
-{
-    return ts.state == TS_RATE_RECOVERY;
-}
-
 bool tailsitterNavFailed(void)
 {
     return nav.failed;
@@ -219,19 +214,11 @@ static bool hoverSwitchOn(void)
     return ARMING_FLAG(ARMED) && pilotLinkGap() ? tailsitterActive() && ts.previousRequest : IS_RC_MODE_ACTIVE(BOXTAILSITTERHOVER);
 }
 
-// Reject stale acceleration even if the gyro still updates the attitude.
-static bool readUp(timeUs_t now, vector3_t *up)
+static bool accelerometerReady(timeUs_t now)
 {
     const timeDelta_t age = cmpTimeUs(now, acc.lastSampleUs);
-    if (!sensors(SENSOR_ACC) || !imuAttitudeIsFresh(now) || !acc.isAccelUpdatedAtLeastOnce
-        || age < -2000 || age > 100000 || !accIsCalibrationComplete()) {
-        return false;
-    }
-    for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
-        up->v[i] = rMat.m[NWU_U][i];
-    }
-    const float normSq = vector3NormSq(up);
-    return floatIsFinite(normSq) && normSq > 0.98f && normSq < 1.02f;
+    return sensors(SENSOR_ACC) && acc.isAccelUpdatedAtLeastOnce
+        && age >= -2000 && age <= 100000 && accIsCalibrationComplete();
 }
 
 // RC and altitude hold can read the switch before the first PID tick after handback.
@@ -241,8 +228,7 @@ static bool atCruiseHandback(void)
         return ts.state == TS_CRUISE;
     }
     vector3_t up;
-    if (!readUp(micros(), &up)) {
-        // Keep physical axes in ACRO and let ANGLE fall back to gyro rates.
+    if (!imuReadUp(micros(), &up)) {
         return !FLIGHT_MODE(ANGLE_MODE);
     }
     // A banked wing can still be flying forward. Exclude inverted attitudes.
@@ -322,7 +308,7 @@ uint32_t tailsitterArmingBlocker(timeUs_t now)
         return ARMING_DISABLED_BOXFAILSAFE;
     }
     vector3_t up;
-    if (modeConflict(false) || !readUp(now, &up)) {
+    if (modeConflict(false) || !accelerometerReady(now) || !imuReadUp(now, &up)) {
         return ARMING_DISABLED_TAIL_MODE;
     }
     const unsigned limit = imuConfig()->small_angle;
@@ -335,8 +321,7 @@ uint32_t tailsitterArmingBlocker(timeUs_t now)
 
 bool tailsitterActive(void)
 {
-    return ts.state == TS_TO_HOVER || ts.state == TS_HOVER || ts.state == TS_TO_CRUISE
-        || ts.state == TS_RATE_RECOVERY;
+    return ts.state == TS_TO_HOVER || ts.state == TS_HOVER || ts.state == TS_TO_CRUISE;
 }
 
 float tailsitterForwardFlightWeight(void)
@@ -368,16 +353,6 @@ float tailsitterReferenceAngleDeg(void)
     return tailsitterActive() ? ts.tilt * ts.weight : 0.0f;
 }
 
-static void enterRateRecovery(tailsitterExit_e reason)
-{
-    ts.tilt = tailsitterReferenceAngleDeg();
-    ts.state = TS_RATE_RECOVERY;
-    ts.reason = reason;
-    ts.weight = 1.0f;
-    vector3Zero(&ts.correction);
-    DEBUG_SET(DEBUG_TAILSITTER, 5, 0);  //!< Accepted pitch rate [unit:0.1dps]
-}
-
 // Pilot orientation rotates the sticks about the virtual vertical, never the attitude estimate.
 static vector2_t orientPilot(float roll, float pitch, float progress)
 {
@@ -400,9 +375,6 @@ tailsitterRcFrame_e tailsitterRcFrame(void)
     if (!tailsitterConfigured()) {
         return TAILSITTER_RC_DISABLED;
     }
-    if (ts.state == TS_RATE_RECOVERY && FLIGHT_MODE(ANGLE_MODE | navigationModes) && !failsafeIsActive() && !modeConflict(true)) {
-        return TAILSITTER_RC_RECOVERY;
-    }
     if (failsafeIsActive() || modeConflict(false)) {
         return TAILSITTER_RC_NORMAL;
     }
@@ -414,11 +386,11 @@ tailsitterRcFrame_e tailsitterRcFrame(void)
 
 vector3_t tailsitterMapSticks(tailsitterRcFrame_e frame, vector3_t pilot)
 {
-    if (frame != TAILSITTER_RC_HOVER && frame != TAILSITTER_RC_RECOVERY) {
+    if (frame != TAILSITTER_RC_HOVER) {
         return pilot;
     }
-    const float tilt = frame == TAILSITTER_RC_HOVER ? tailsitterHoverTiltDeg() : ts.tilt;
-    const vector2_t oriented = orientPilot(pilot.x, pilot.y, tilt / tailsitterHoverTiltDeg());
+    const float tilt = tailsitterHoverTiltDeg();
+    const vector2_t oriented = orientPilot(pilot.x, pilot.y, 1.0f);
     const float angle = DEGREES_TO_RADIANS(tilt);
     const float sine = tilt == 90.0f ? 1.0f : sin_approx(angle);
     const float cosine = tilt == 90.0f ? 0.0f : cos_approx(angle);
@@ -460,7 +432,8 @@ static bool guidanceFresh(timeUs_t now)
 
 bool tailsitterHoverControlled(timeUs_t now)
 {
-    if (!tailsitterInHover() || !nav.controlling || !nav.hover || !guidanceFresh(now) || !imuAttitudeIsFresh(now)
+    vector3_t up;
+    if (!tailsitterInHover() || !nav.controlling || !nav.hover || !guidanceFresh(now) || !imuReadUp(now, &up)
         || !FLIGHT_MODE(ALT_HOLD_MODE) || modeConflict(true)) {
         return false;
     }
@@ -473,8 +446,8 @@ bool tailsitterHoverControlled(timeUs_t now)
 bool tailsitterTiltExceeded(timeUs_t now, uint8_t degrees)
 {
     vector3_t up;
-    return (uint32_t)cmpTimeUs(now, ts.lastUpdate) <= TILT_SAMPLE_GAP_US && readUp(now, &up)
-        && tiltErrorExceeded(&ts.targetUp, &up, degrees);
+    return (uint32_t)cmpTimeUs(now, ts.lastUpdate) <= TILT_SAMPLE_GAP_US
+        && accelerometerReady(now) && imuReadUp(now, &up) && tiltErrorExceeded(&ts.targetUp, &up, degrees);
 }
 
 static bool tiltRateSettled(const vector3_t *up)
@@ -536,30 +509,26 @@ vector2_t tailsitterPilotTilt(void)
 static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGain, bool request, bool pilot, float dt)
 {
     const tailsitterConfig_t *cfg = tailsitterConfig();
-    const bool requestChanged = request != ts.previousRequest;
-    ts.previousRequest = request;
     if (modeConflict(!pilot || tailsitterPilotHold())) {
         abortTransition(TS_CONFLICT);
         return;
     }
-    if (!readUp(now, &ts.up)) {
+    if (!imuReadUp(now, &ts.up)) {
         vector3Zero(&ts.up);
-        enterRateRecovery(TS_SENSOR);
+        vector3Zero(&ts.correction);
+        ts.settled = false;
+        tailsitterClearNav();
+        nav.controlling = false;
+        DEBUG_SET(DEBUG_TAILSITTER, 5, 0);  //!< Accepted pitch rate [unit:0.1dps]
         return;
     }
+    const bool requestChanged = request != ts.previousRequest;
+    ts.previousRequest = request;
 
     const float hover = tailsitterHoverTiltDeg();
     const float cruise = -profile->angle_pitch_offset * 0.1f;
     const float gate = cos_approx(DEGREES_TO_RADIANS(HANDOFF_ANGLE_DEG));
-    const bool restoring = ts.state == TS_RATE_RECOVERY;
-    if (restoring) {
-        // Resume the selected path from the frozen reference.
-        if (request && (ts.tilt == hover || (pilot && uprightDot(&ts.up, hover) >= gate))) {
-            selectFrame(true);
-        } else {
-            startTransition(request, now);
-        }
-    } else if (ts.state == TS_ABORTED && pilot) {
+    if (ts.state == TS_ABORTED && pilot) {
         selectFrame(request);
     } else if (ts.state == TS_ABORTED) {
         stabilize(ts.reason, request, cruise);
@@ -628,7 +597,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
         if (ts.state == TS_HOVER && nav.controlling) {
             roll = nav.rollDeg / cfg->hoverAngleDeg;
             pitch = -nav.pitchDeg / cfg->hoverAngleDeg;
-        } else if (!restoring) {
+        } else {
             const float progress = constrainf(tailsitterReferenceAngleDeg() / hover, 0.0f, 1.0f);
             const vector2_t sticks = orientPilot(angleStick(FD_ROLL), angleStick(FD_PITCH), progress);
             roll = sticks.x;
@@ -738,7 +707,6 @@ void tailsitterUpdate(timeUs_t now, const pidProfile_t *profile, float angleGain
         return;
     }
 
-    const bool wasRecovering = ts.state == TS_RATE_RECOVERY;
     const bool justArmed = !ts.wasArmed;
     ts.wasArmed = true;
     const bool previousNav = nav.controlling;
@@ -800,12 +768,8 @@ void tailsitterUpdate(timeUs_t now, const pidProfile_t *profile, float angleGain
         ts.launchBearingValid = false;
     }
     if (previousNav && nav.source != TS_GUIDANCE_HOLD && !navigationSelected && !receiverFault && assisted
-        && (ts.state == TS_TO_CRUISE || ts.state == TS_TO_HOVER)) {
-        if (readUp(now, &ts.up)) {
-            stabilize(TS_STICK, request, -profile->angle_pitch_offset * 0.1f);
-        } else {
-            enterRateRecovery(TS_SENSOR);
-        }
+        && (ts.state == TS_TO_CRUISE || ts.state == TS_TO_HOVER) && imuReadUp(now, &ts.up)) {
+        stabilize(TS_STICK, request, -profile->angle_pitch_offset * 0.1f);
     }
     const bool releaseAbort = ts.state == TS_ABORTED && !wingOwner && !receiverFault && !nav.controlling;
     if (releaseAbort && (!request || atCruiseHandback())) {
@@ -844,7 +808,7 @@ void tailsitterUpdate(timeUs_t now, const pidProfile_t *profile, float angleGain
         DEBUG_SET(DEBUG_TAILSITTER, 3, ts.reason);                      //!< Last abort reason
         DEBUG_SET(DEBUG_TAILSITTER, 4, nav.controlling ? lrintf(100.0f * nav.throttle) : calculateThrottlePercentAbs());  //!< Commanded throttle [unit:%]
     }
-    if (nav.controlling && (ts.state == TS_ABORTED || ts.state == TS_RATE_RECOVERY)) {
+    if (nav.controlling && ts.state == TS_ABORTED) {
         tailsitterClearNav();
         nav.controlling = false;
     }
@@ -859,19 +823,10 @@ void tailsitterUpdate(timeUs_t now, const pidProfile_t *profile, float angleGain
         vector3Zero(&command->feedforward);
         return;
     }
-    if (!wasRecovering && ts.state == TS_RATE_RECOVERY) {
-        // RC processing still has the old stick frame for this tick.
-        vector3Zero(&command->rate);
-        vector3Zero(&command->feedforward);
-    } else if (!assisted || ts.state == TS_RATE_RECOVERY) {
+    if (!assisted) {
         pilotRates(command);
     } else {
-        // On the first fresh sample RC still holds body rates. Level now,
-        // then read pilot sticks after the next RC frame rebase.
-        if (wasRecovering) {
-            ts.lastUpdate = now - FRAME_INTERVAL_US;
-        }
-        const float yawRate = wasRecovering ? 0.0f : getSetpointRate(FD_YAW);
+        const float yawRate = getSetpointRate(FD_YAW);
         for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
             command->rate.v[i] = ts.correction.v[i] + ts.up.v[i] * yawRate;
         }

@@ -199,7 +199,7 @@ static void altHoldUpdate(timeUs_t taskIntervalUs)
 {
 #if ENABLE_TAILSITTER
     const bool vertical = tailsitterActive();
-    const bool local = vertical && !tailsitterRateRecovery() && ARMING_FLAG(ARMED) && altHoldDescending() && !FLIGHT_MODE(AUTOPILOT_MODE);
+    const bool local = vertical && ARMING_FLAG(ARMED) && altHoldDescending() && !FLIGHT_MODE(AUTOPILOT_MODE);
     const float sinkCmS = altHold.emergencyDescentRateCmS > 0 ? altHold.emergencyDescentRateCmS : altHoldMaxClimbRate();
     if (tailsitterLandingLocal(local, micros(), &altHold.targetAltitudeCm, sinkCmS)) {
         altHold.touchdown.contact = true;

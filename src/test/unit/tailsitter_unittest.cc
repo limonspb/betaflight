@@ -634,7 +634,7 @@ TEST_F(TailsitterTest, HeldReferenceLevelsEvenWhenInverted)
     EXPECT_TRUE(tailsitterInCruise());
 }
 
-TEST_F(TailsitterTest, FreshAttitudeResumesSelectedHoverEvenWhenTumbled)
+TEST_F(TailsitterTest, SelectedHoverLevelsEvenWhenTumbled)
 {
     flightModeFlags = ANGLE_MODE;
     armHover();
@@ -670,31 +670,18 @@ TEST_F(TailsitterTest, BankAloneCannotInitiateHoverOnWingHandback)
     EXPECT_EQ(TS_TO_HOVER, tailsitterState());
 }
 
-TEST_F(TailsitterTest, SensorLossUsesGyroRatesAndFailsafeStillTakesPriority)
+TEST_F(TailsitterTest, InvalidUpVectorDoesNotConsumeHoverSwitchOrOverrideFailsafe)
 {
     flightModeFlags = ANGLE_MODE;
     armHover();
-    boxes[BOXTAILSITTERHOVER] = false;
-    followReference(20);
-    validImu = false;
-    rates[FD_PITCH] = -30;
-    step();
-    EXPECT_EQ(debug[0], 5);
-    EXPECT_EQ(debug[3], 1);
-    EXPECT_FLOAT_EQ(1, command.weight);
-    EXPECT_FLOAT_EQ(0, command.rate.y);
-    EXPECT_FLOAT_EQ(0, vector3NormSq(&command.feedforward));
-    step();
-    EXPECT_FLOAT_EQ(-30, command.rate.y);
-    // The FC can rotate after the fault, or report a non-finite attitude.
     rMat.m[NWU_U][X] = NAN;
-    boxes[BOXTAILSITTERHOVER] = true;
-    validImu = true;
-    step();
-    EXPECT_FLOAT_EQ(-30, command.rate.y);
-    orient(90);
+    boxes[BOXTAILSITTERHOVER] = false;
     step();
     EXPECT_TRUE(tailsitterInHover());
+    EXPECT_FLOAT_EQ(0, vector3NormSq(&command.rate));
+    orient(90);
+    step();
+    EXPECT_EQ(TS_TO_CRUISE, tailsitterState());
     receiver = false;
     step();
     EXPECT_EQ(TAILSITTER_RC_ASSISTED, tailsitterRcFrame());
@@ -742,7 +729,7 @@ TEST_F(TailsitterTest, AngleResumesUprightAfterConflictWithoutASwitchEdge)
     EXPECT_LT(command.rate.y, 0);
 }
 
-TEST_F(TailsitterTest, InvalidAttitudeKeepsPhysicalRatesAfterConflict)
+TEST_F(TailsitterTest, InvalidAttitudeKeepsSelectedModeAfterConflict)
 {
     flightModeFlags = ANGLE_MODE;
     armHover();
@@ -757,7 +744,7 @@ TEST_F(TailsitterTest, InvalidAttitudeKeepsPhysicalRatesAfterConflict)
     validImu = true;
     rMat.m[NWU_U][Z] = 0; // Uninitialised up vector.
     step();
-    EXPECT_EQ(TAILSITTER_RC_RECOVERY, tailsitterRcFrame());
+    EXPECT_EQ(TAILSITTER_RC_ASSISTED, tailsitterRcFrame());
 }
 
 TEST_F(TailsitterTest, ReceiverRecoveryLevelsFromAWingtip)
@@ -878,37 +865,49 @@ TEST_F(TailsitterTest, LinkGapStopsPilotRotationAndPreservesTheHoldFrame)
     EXPECT_TRUE(command.navigation);
 }
 
-TEST_F(TailsitterTest, OldAccelerometerSampleDoesNotSupplyAnyAngleRate)
+TEST_F(TailsitterTest, AngleFollowsAttitudeWithoutNewAccelerometerSamples)
 {
     flightModeFlags = ANGLE_MODE;
     armHover();
-    orient(70);
-    step();
-    ASSERT_LT(command.rate.y, -20);
-    now += 100001;  // Keep the last accelerometer sample timestamp.
-    tailsitterUpdate(now, &profile, 5.0f, &command);
-    EXPECT_FLOAT_EQ(1, command.weight);
-    EXPECT_FLOAT_EQ(0, command.rate.y);
-    EXPECT_EQ(debug[3], 1);
-    step();
-    EXPECT_TRUE(tailsitterInHover());
-    EXPECT_LT(command.rate.y, -90);
+    for (int i = 1; i <= 20; ++i) {
+        now += 10000;
+        orient(90 - i);
+        tailsitterUpdate(now, &profile, 5.0f, &command);
+        ASSERT_TRUE(tailsitterInHover());
+        EXPECT_EQ(TAILSITTER_RC_ASSISTED, tailsitterRcFrame());
+        EXPECT_NEAR(-5.0f * RADIANS_TO_DEGREES(sinf(DEGREES_TO_RADIANS(i))), command.rate.y, .1f);
+    }
 }
 
-TEST_F(TailsitterTest, PilotHoldReacquiresAfterAttitudeOutage)
+TEST_F(TailsitterTest, InvalidUpVectorBlocksLandingUntilGuidanceIsRenewed)
+{
+    armHover();
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
+    tailsitterSetNav(now, true, 0, 0, 0, .55f);
+    step();
+    ASSERT_TRUE(tailsitterHoverControlled(now));
+    rMat.m[NWU_U][X] = .8f;
+    EXPECT_FALSE(tailsitterHoverControlled(now));
+    step();
+    EXPECT_FALSE(command.navigation);
+    orient(90);
+    step();
+    EXPECT_FALSE(tailsitterHoverControlled(now));
+    tailsitterSetNav(now, true, 0, 0, 0, .55f);
+    step();
+    EXPECT_TRUE(tailsitterHoverControlled(now));
+}
+
+TEST_F(TailsitterTest, PilotHoldReacquiresAfterGuidanceExpires)
 {
     armHover();
     flightModeFlags = ANGLE_MODE | ALT_HOLD_MODE;
     tailsitterSetNav(now, true, 0, 0, 0, .55f);
     step();
     ASSERT_TRUE(command.navigation);
-    validImu = false;
     for (int i = 0; i < 25; ++i) {
         step();
-        EXPECT_FLOAT_EQ(0, vector3NormSq(&command.rate));
     }
-    ASSERT_TRUE(tailsitterRateRecovery());
-    validImu = true;
     orient(70);
     step();
     EXPECT_TRUE(tailsitterInHover());
@@ -919,7 +918,7 @@ TEST_F(TailsitterTest, PilotHoldReacquiresAfterAttitudeOutage)
     EXPECT_LT(command.rate.y, -90);
 }
 
-TEST_F(TailsitterTest, HoldLosesAccelerometerThenReacquiresOnWingtip)
+TEST_F(TailsitterTest, HoldKeepsGuidanceWithoutNewAccelerometerSamples)
 {
     armHover();
     flightModeFlags = ANGLE_MODE | ALT_HOLD_MODE;
@@ -928,8 +927,8 @@ TEST_F(TailsitterTest, HoldLosesAccelerometerThenReacquiresOnWingtip)
         tailsitterSetNav(now, true, 0, 0, 0, .55f);
         tailsitterUpdate(now, &profile, 5, &command);
     }
-    EXPECT_TRUE(tailsitterRateRecovery());
-    EXPECT_FALSE(command.navigation);
+    EXPECT_TRUE(tailsitterInHover());
+    EXPECT_TRUE(command.navigation);
     rMat.m[NWU_U][X] = 0;
     rMat.m[NWU_U][Y] = 1;
     rMat.m[NWU_U][Z] = 0;
@@ -986,7 +985,6 @@ TEST_F(TailsitterTest, StalledAutomaticTurnKeepsLevelingAndResumesWhenTracking)
         tailsitterSetNav(now, false, 0, 0, 0, .55f);
         step();
     }
-    EXPECT_FALSE(tailsitterRateRecovery());
     EXPECT_FALSE(tailsitterNavFailed());
     EXPECT_TRUE(tailsitterHoldUnavailable());
     orient(-90);
@@ -1017,13 +1015,38 @@ TEST_F(TailsitterTest, ReleaseOfHoldInATumblingTransitionKeepsAngle)
     EXPECT_EQ(TS_TO_CRUISE, tailsitterState());
     for (int i = 0; i < 400; ++i) step();
     EXPECT_GT(command.rate.y, 200);
-    EXPECT_FALSE(tailsitterRateRecovery());
     flightModeFlags = 0;
     step();
     EXPECT_FALSE(tailsitterActive());
 }
 
-TEST_F(TailsitterTest, MovingRampIsLimitedAndDisarmClearsRecovery)
+TEST_F(TailsitterTest, StaleAttitudePausesTransitionAndAllowsAcro)
+{
+    flightModeFlags = ANGLE_MODE;
+    armHover();
+    boxes[BOXTAILSITTERHOVER] = false;
+    followReference(20);
+    const float tilt = tailsitterReferenceAngleDeg();
+    validImu = false;
+    for (int i = 0; i < 20; ++i) {
+        step();
+        ASSERT_EQ(TS_TO_CRUISE, tailsitterState());
+        ASSERT_FLOAT_EQ(tilt, tailsitterReferenceAngleDeg());
+        ASSERT_FLOAT_EQ(0, vector3NormSq(&command.rate));
+    }
+    validImu = true;
+    step();
+    EXPECT_LT(tailsitterReferenceAngleDeg(), tilt);
+    validImu = false;
+    boxes[BOXTAILSITTERHOVER] = true;
+    flightModeFlags = 0;
+    rates[FD_PITCH] = 70;
+    step();
+    EXPECT_EQ(TAILSITTER_RC_HOVER, tailsitterRcFrame());
+    EXPECT_FLOAT_EQ(70, command.rate.y);
+}
+
+TEST_F(TailsitterTest, MovingRampIsLimitedAndDisarmClearsTransition)
 {
     flightModeFlags = ANGLE_MODE;
     armHover();
@@ -1033,9 +1056,7 @@ TEST_F(TailsitterTest, MovingRampIsLimitedAndDisarmClearsRecovery)
     step();
     EXPECT_NEAR(1.5f * tailsitterConfig()->rateToCruiseDps, command.rate.y, .01f);
     EXPECT_EQ(300, debug[5]);
-    validImu = false;
-    step();
-    EXPECT_EQ(debug[0], 5);
+    ASSERT_EQ(TS_TO_CRUISE, tailsitterState());
     armingFlags = 0;
     step();
     EXPECT_FALSE(tailsitterActive());
@@ -1057,7 +1078,6 @@ TEST_F(TailsitterTest, LaunchHoldAndRescueTakePriority)
             now += 150000;
             step();
             EXPECT_TRUE(tailsitterInHover());
-            EXPECT_FALSE(tailsitterRateRecovery());
             EXPECT_FALSE(tailsitterNavFailed());
             if (mode != POS_HOLD_MODE) {
                 EXPECT_TRUE(tailsitterHoldUnavailable());
@@ -1134,14 +1154,13 @@ TEST_F(TailsitterTest, NavigationHoverCommandsHavePhysicalSignsAndIgnoreRcRates)
     EXPECT_FALSE(tailsitterNavFailed());
     EXPECT_FALSE(command.navigation);
     EXPECT_FLOAT_EQ(command.weight, 1);
-    EXPECT_FALSE(tailsitterRateRecovery());
     EXPECT_NEAR(vector3NormSq(&command.rate), 0, .001f);
     tailsitterSetNav(now, true, 0, 0, 0, 0.6f);
     step();
     EXPECT_TRUE(command.navigation);
 }
 
-TEST_F(TailsitterTest, TiltGapFreezesTheAutomaticReferenceUntilAttitudeReturns)
+TEST_F(TailsitterTest, GuidanceGapFreezesTheAutomaticReference)
 {
     armHover();
     flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE;
@@ -1162,11 +1181,6 @@ TEST_F(TailsitterTest, TiltGapFreezesTheAutomaticReferenceUntilAttitudeReturns)
         EXPECT_LT(command.rate.y, -10);
         EXPECT_NEAR(command.rate.x, 0, .01f);
     }
-    validImu = false;
-    step();
-    EXPECT_TRUE(tailsitterRateRecovery());
-    EXPECT_FLOAT_EQ(0, vector3NormSq(&command.rate));
-    validImu = true;
     tailsitterSetNav(now, false, 0, 0, 0, .55f);
     step();
     ASSERT_TRUE(command.navigation);
