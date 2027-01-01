@@ -38,6 +38,9 @@
 #include "flight/landing_wing.h"
 #include "flight/position.h"
 #include "flight/position_nav.h"
+#if ENABLE_TAILSITTER
+#include "flight/tailsitter_plan.h"
+#endif
 
 #include "pg/autopilot.h"
 #include "pg/autopilot_wing.h"
@@ -230,8 +233,14 @@ fpWingEvent_e flightPlanWingUpdateLeg(const positionEstimate3d_t *est, float *pr
             turnDistM = fmaxf(arrivalM, autopilotWingTurnDistanceM(turnAtWaypointDeg(&legM)));
             reached = toGoM <= turnDistM || distM < turnDistM;
         } else {
-            // passes over the waypoint, or abeam it
-            reached = toGoM <= 0.0f || distM < arrivalM;
+            // Only the circle changes. A miss still finishes abeam the waypoint.
+            bool inside = distM < arrivalM;
+#if ENABLE_TAILSITTER
+            if (wing.leg.transitionDistanceM && (wing.leg.nextType != WAYPOINT_TYPE_VTOL_LAND || tailsitterPlanHeadingReady())) {
+                inside = distM <= wing.leg.transitionDistanceM;
+            }
+#endif
+            reached = toGoM <= 0.0f || inside;
         }
         break;
     }

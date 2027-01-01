@@ -1291,8 +1291,12 @@ static void osdElementFlymode(osdElementParms_t *element)
 #if ENABLE_TAILSITTER
     if (tailsitterConfigured()) {
         const tailsitterState_e state = tailsitterState();
-        if (!FLIGHT_MODE(FAILSAFE_MODE) && state == TS_ABORTED) {
-            strcpy(element->buff, "ABRT");
+        if (!FLIGHT_MODE(FAILSAFE_MODE)) {
+            if (state == TS_ABORTED || tailsitterNavFailed()) {
+                strcpy(element->buff, "ABRT");
+            } else if (tailsitterHoldUnavailable()) {
+                strcpy(element->buff, "LOSS");
+            }
         }
         if (state != TS_ABORTED) {
             strcat(element->buff, state == TS_HOVER ? "-H" : state == TS_CRUISE ? "-C" : "-T");

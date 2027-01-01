@@ -38,6 +38,9 @@ typedef struct {
     vector3_t targetEnuM;   // estimator frame, metres
     bool hasNext;           // a positional waypoint follows
     uint8_t nextType;
+#if ENABLE_TAILSITTER
+    uint8_t transitionDistanceM; // zero uses ordinary wing arrival
+#endif
     vector2_t nextEnuM;
     float vertRateMps;      // the leg's climb and descent rate
     float startAltM;        // the altitude already commanded, where the leg's altitude ramp starts
