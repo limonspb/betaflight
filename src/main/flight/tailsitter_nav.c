@@ -52,11 +52,10 @@ static uint32_t commandSequence;
 static bool positionValid;
 static bool pilotPosition;
 
-float tailsitterAutoThrottle(float throttle, uint16_t hoverPwm)
+float tailsitterAutoThrottle(float throttle)
 {
     const float low = MAX(rxConfig()->mincheck, PWM_RANGE_MIN);
-    const float hover = constrainf((hoverPwm - low) / (PWM_RANGE_MAX - low), 0.0f, 1.0f);
-    const float floor = hover * tailsitterConfig()->minThrottlePercent * 0.01f;
+    const float floor = tailsitterConfig()->throttleFloorPercent * 0.01f;
     const float cruise = autopilotWingConfig()->cruiseThrottle * 0.01f;
     const float power = fmaxf(throttle, floor);
     const float maximum = (autopilotConfig()->throttleMax - low) / (PWM_RANGE_MAX - low);

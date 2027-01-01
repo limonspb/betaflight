@@ -456,6 +456,11 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
     altitudeI += altitudeErrorCm * altitudeKi * itermRelax * taskIntervalS;
     altitudeI = constrainf(altitudeI, -ALTITUDE_I_LIMIT, ALTITUDE_I_LIMIT);
     const float velMax = (velLimitCmS > 1.0f) ? velLimitCmS : ALTITUDE_VEL_CMD_MAX_DEFAULT_CM_S;
+#if ENABLE_TAILSITTER
+    const float sinkMax = tailsitterSinkLimitCmS(velMax);
+#else
+    const float sinkMax = velMax;
+#endif
     // P is opposed by D, so the climb settles where P + D = 0, i.e. at
     // errorCm * Kp / Kd. Clamping P to the offset D produces at velMax makes
     // that settling point velMax exactly - without this the velocity limit has
@@ -464,10 +469,9 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
     // would only strip the proportional response: leave P alone in that case.
     float altitudeP = altitudeErrorCm * altitudeKp;
     if (altitudeKd > 0.0f) {
-        const float altitudePLimit = velMax * altitudeKd;
-        altitudeP = constrainf(altitudeP, -altitudePLimit, altitudePLimit);
+        altitudeP = constrainf(altitudeP, -sinkMax * altitudeKd, velMax * altitudeKd);
     }
-    const float targetVerticalVelocity = constrainf(targetAltitudeVelCmS, -velMax, velMax);
+    const float targetVerticalVelocity = constrainf(targetAltitudeVelCmS, -sinkMax, velMax);
     float dBoost = 1.0f;
     const float boostThreshold = 500.0f; // 5m/s
     const float absVerticalVelocity = fabsf(verticalVelocity);
@@ -505,7 +509,7 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
     throttleOut = scaleRangef(newThrottle, MAX(rxConfig()->mincheck, PWM_RANGE_MIN), PWM_RANGE_MAX, 0.0f, 1.0f);
     throttleOut = constrainf(throttleOut, 0.0f, 1.0f);
 #if ENABLE_TAILSITTER
-    throttleOut = tailsitterAutoThrottle(throttleOut, autopilotGetEffectiveHoverThrottlePwm());
+    throttleOut = tailsitterAutoThrottle(throttleOut);
 #endif
 
     DEBUG_SET(DEBUG_AUTOPILOT_ALTITUDE, 0, lrintf(newThrottle));       //!< Throttle Output [unit:us]
@@ -896,7 +900,7 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
         return;
     }
 
-    const float headingDeg = imuControlAttitude().values.yaw * 0.1f;
+    float headingDeg = imuControlAttitude().values.yaw * 0.1f;
     float desiredHeadingDeg = 0.0f;
     bool haveDesiredHeading = false;
 
@@ -933,6 +937,13 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
     }
 
     if (haveDesiredHeading) {
+#if ENABLE_TAILSITTER
+        // Course and target bearings refer to the pilot's forward axis.
+        // Launch and drift overrides already refer to the physical frame.
+        if (!apNavHeadingOverrideValid) {
+            headingDeg = imuPilotAttitude().values.yaw * 0.1f;
+        }
+#endif
         apYawHoldHeadingValid = false; // capture current heading when hold resumes
     } else {
         // Heading hold. The pilot's yaw stick outranks the hold: past ap_stick_deadband
@@ -1675,7 +1686,10 @@ void autopilotLand(const landingProfile_t *profile, float startAltitudeCm, timeU
 #if ENABLE_TAILSITTER
     clearanceCm -= tailsitterLandingGroundCm();
 #endif
-    const float rateCmS = landingDescentRateCmS(profile, clearanceCm);
+    float rateCmS = landingDescentRateCmS(profile, clearanceCm);
+#if ENABLE_TAILSITTER
+    rateCmS = tailsitterSinkLimitCmS(rateCmS);
+#endif
     landing.rateCmS = rateCmS;
     landing.targetAltitudeCm -= rateCmS * US_TO_INTERVAL(taskIntervalUs);
     runAltitudeControl(landing.targetAltitudeCm, taskIntervalUs, -rateCmS, profile->maxRateCmS);

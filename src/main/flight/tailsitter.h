@@ -38,7 +38,8 @@ typedef enum {
 
 tailsitterState_e tailsitterState(void);
 
-// The virtual frame rotates about body Y from cruise to nose-up hover.
+bool tailsitterKnifeFrame(vector3_t *forward, vector3_t *left, vector3_t *up);
+
 typedef struct tailsitterCommand_s {
     vector3_t rate;
     vector3_t feedforward;

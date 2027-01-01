@@ -1478,7 +1478,109 @@ TEST_F(TailsitterTest, AutopilotFailsafePhaseCanUseFreshCommandsDuringRxLoss)
     EXPECT_FALSE(command.navigation);
     EXPECT_TRUE(tailsitterNavFailed());
 }
+
+TEST_F(TailsitterTest, ReleasingFailsafeLandingWithHoverOffReturnsToCruise)
+{
+    for (bool toHover : {false, true}) {
+        SetUp();
+        flightModeFlags = ANGLE_MODE;
+        if (toHover) {
+            armingFlags = ARMED;
+            step();
+        } else {
+            armHover();
+        }
+        boxes[BOXTAILSITTERHOVER] = toHover;
+        step();
+        followReference(toHover ? 189 : 139);
+        ASSERT_EQ(toHover ? TS_TO_HOVER : TS_TO_CRUISE, tailsitterState());
+        ASSERT_NEAR(47, tailsitterReferenceAngleDeg(), 1);
+
+        receiver = false;
+        failsafe = true;
+        phase = FAILSAFE_LANDING;
+        flightModeFlags = FAILSAFE_MODE | ALT_HOLD_MODE;
+        boxes[BOXTAILSITTERHOVER] = false;
+        for (int i = 0; i < 110; i++) {
+            tailsitterSetNav(now, true, 0, 0, 0, 0.5f);
+            followReference(1);
+        }
+        ASSERT_TRUE(command.navigation);
+        ASSERT_EQ(TS_TO_HOVER, tailsitterState());
+        const float before = tailsitterReferenceAngleDeg();
+        ASSERT_NEAR(75, before, 1);
+
+        receiver = true;
+        failsafe = false;
+        phase = FAILSAFE_IDLE;
+        flightModeFlags = ANGLE_MODE;
+        followReference(1);
+        EXPECT_FALSE(command.navigation);
+        EXPECT_EQ(TS_TO_CRUISE, tailsitterState());
+        EXPECT_NEAR(before, tailsitterReferenceAngleDeg(), 0.31f);
+        followReference(340);
+        EXPECT_TRUE(tailsitterInCruise());
+    }
+}
 #endif
+
+TEST_F(TailsitterTest, CancellingMissionWithHoverOffFliesTheRemainingArcToCruise)
+{
+    for (bool toHover : {false, true}) {
+        for (int frames : {100, 240}) {
+            SetUp();
+            flightModeFlags = ANGLE_MODE;
+            if (toHover) {
+                armingFlags = ARMED;
+                step();
+            } else {
+                armHover();
+            }
+            boxes[BOXTAILSITTERHOVER] = false;
+            flightModeFlags = AUTOPILOT_MODE;
+            for (int i = 0; i < frames; i++) {
+                orient(tailsitterReferenceAngleDeg());
+                tailsitterSetNav(now, toHover, 0, 0, 0, 0.5f);
+                step();
+            }
+            ASSERT_EQ(toHover ? TS_TO_HOVER : TS_TO_CRUISE, tailsitterState());
+            const float before = tailsitterReferenceAngleDeg();
+            flightModeFlags = ANGLE_MODE;
+            tailsitterClearNav();
+            orient(before);
+            step();
+            EXPECT_FALSE(command.navigation);
+            EXPECT_EQ(TS_TO_CRUISE, tailsitterState());
+            EXPECT_NEAR(before, tailsitterReferenceAngleDeg(), 0.31f);
+            followReference(340);
+            EXPECT_TRUE(tailsitterInCruise());
+        }
+    }
+}
+
+TEST_F(TailsitterTest, CancellingMissionDoesNotPullAWingBackToALostReference)
+{
+    for (bool toHover : {false, true}) {
+        SetUp();
+        flightModeFlags = ANGLE_MODE;
+        armHover();
+        flightModeFlags = AUTOPILOT_MODE;
+        for (int i = 0; i < 100; i++) {
+            tailsitterSetNav(now, false, 0, 0, 0, 0.5f);
+            orient(tailsitterReferenceAngleDeg());
+            step();
+        }
+        tailsitterSetNav(now, toHover, 0, 0, 0, 0.5f);
+        step();
+        ASSERT_NEAR(tailsitterReferenceAngleDeg(), 60, 1);
+        orient(15);
+        boxes[BOXTAILSITTERHOVER] = false;
+        flightModeFlags = ANGLE_MODE;
+        step();
+        EXPECT_TRUE(tailsitterInCruise());
+        EXPECT_FLOAT_EQ(command.weight, 0);
+    }
+}
 
 TEST_F(TailsitterTest, AutomaticDepartureStartsAtTheActualHoverLean)
 {
@@ -1552,11 +1654,13 @@ TEST_F(TailsitterTest, ConfigResetAndBounds)
     cfg->rateToHoverDps = 0;
     cfg->rateToCruiseDps = 255;
     cfg->pilotOrientation = 255;
+    cfg->knifeEdgeAngleDeg = 255;
     validateTailsitterConfig();
     EXPECT_EQ(cfg->thrustTrimDeg, -15);
     EXPECT_EQ(cfg->rateToHoverDps, 10);
     EXPECT_EQ(cfg->rateToCruiseDps, 180);
     EXPECT_EQ(cfg->pilotOrientation, TAILSITTER_BELLY);
+    EXPECT_EQ(cfg->knifeEdgeAngleDeg, 75);
 }
 
 TEST_F(TailsitterTest, PreviousLayoutResetsAndOrientationRoundTrips)
@@ -1564,8 +1668,10 @@ TEST_F(TailsitterTest, PreviousLayoutResetsAndOrientationRoundTrips)
     const pgRegistry_t *group = pgFind(PG_TAILSITTER_CONFIG);
     ASSERT_NE(nullptr, group);
     ASSERT_EQ(2, pgVersion(group));
+    EXPECT_EQ(18u, offsetof(tailsitterConfig_t, knifeEdgeAngleDeg));
     const uint8_t old[] = {1, 7, 25, 25, 30, 12, TAILSITTER_LEFT_WING};
     EXPECT_FALSE(pgLoad(group, old, sizeof(old), 1));
+    EXPECT_EQ(tailsitterConfig()->knifeEdgeAngleDeg, 45);
     EXPECT_EQ(tailsitterConfig()->thrustTrimDeg, 0);
     uint8_t saved[sizeof(tailsitterConfig_t)];
     EXPECT_EQ(tailsitterConfig()->pilotOrientation, TAILSITTER_BELLY);
@@ -1606,7 +1712,9 @@ TEST_F(TailsitterTest, ManualConfigLoadsWithDefaultNavigationSettings)
     EXPECT_EQ(tailsitterConfig()->pilotOrientation, TAILSITTER_LEFT_WING);
     EXPECT_EQ(tailsitterConfig()->crashAngleDeg, 70);
     EXPECT_EQ(tailsitterConfig()->gpsRescueVtolLand, 0);
-    EXPECT_EQ(tailsitterConfig()->minThrottlePercent, 65);
+    EXPECT_EQ(tailsitterConfig()->legacyMinThrottlePercent, 65);
+    EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 15);
+    EXPECT_EQ(tailsitterConfig()->maxSinkRate, 20);
     EXPECT_EQ(tailsitterConfig()->vtolTransitionDistanceM, 30);
 }
 
@@ -1618,10 +1726,34 @@ TEST_F(TailsitterTest, V2RecordKeepsTuneWithoutOptingIntoVerticalLanding)
         EXPECT_EQ(tailsitterConfig()->thrustTrimDeg, 7);
         EXPECT_EQ(tailsitterConfig()->pilotOrientation, TAILSITTER_LEFT_WING);
         EXPECT_EQ(tailsitterConfig()->gpsRescueVtolLand, 0);
-        EXPECT_EQ(tailsitterConfig()->minThrottlePercent, 55);
+        EXPECT_EQ(tailsitterConfig()->legacyMinThrottlePercent, 55);
+        EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 15);
+        EXPECT_EQ(tailsitterConfig()->maxSinkRate, 20);
         EXPECT_EQ(tailsitterConfig()->crashAngleDeg, 60);
         EXPECT_EQ(tailsitterConfig()->vtolTransitionDistanceM, 30);
     }
+}
+
+TEST_F(TailsitterTest, LegacyFloorIsNeverAnAbsoluteThrottle)
+{
+    const pgRegistry_t *group = pgFind(PG_TAILSITTER_CONFIG);
+    uint8_t saved[] = {7, 25, 25, 30, 12, TAILSITTER_LEFT_WING, 1, 65, 60, 10, 20, 30, 40, 50, 60, 23, 17, 1};
+    for (int old : {0, 55, 65, 100}) {
+        saved[7] = old;
+        ASSERT_TRUE(pgLoad(group, saved, sizeof(saved), 2));
+        EXPECT_EQ(tailsitterConfig()->vtolTransitionDistanceM, 17);
+        EXPECT_EQ(tailsitterConfig()->gpsRescueVtolLand, 1);
+        EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 15);
+        EXPECT_EQ(tailsitterConfig()->maxSinkRate, 20);
+        EXPECT_EQ(tailsitterConfig()->knifeEdgeAngleDeg, 45);
+    }
+    tailsitterConfigMutable()->throttleFloorPercent = 0;
+    tailsitterConfigMutable()->maxSinkRate = 0;
+    uint8_t current[sizeof(tailsitterConfig_t)];
+    ASSERT_EQ(sizeof(current), pgStore(group, current, sizeof(current)));
+    ASSERT_TRUE(pgLoad(group, current, sizeof(current), 2));
+    EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 0);
+    EXPECT_EQ(tailsitterConfig()->maxSinkRate, 0);
 }
 
 TEST_F(TailsitterTest, ExplicitRescueOptInSurvivesReloadWithoutRequestingManualHover)
@@ -1801,5 +1933,165 @@ TEST_F(TailsitterTest, RejectedNavigationRequestsDoNotChangePilotAxes)
         flightModeFlags = 0;
         armingFlags = 0;
         step();
+    }
+}
+
+TEST_F(TailsitterTest, WingtipDepartureTracksTheSelectedSideAndReversesOnTheSamePath)
+{
+    for (const auto side : {TAILSITTER_LEFT_WING, TAILSITTER_RIGHT_WING}) {
+        SetUp();
+        tailsitterConfigMutable()->pilotOrientation = side;
+        const float sign = side == TAILSITTER_LEFT_WING ? 1.0f : -1.0f;
+        flightModeFlags = ANGLE_MODE;
+        armHover();
+        // Pilot forward points north. No absolute heading is required.
+        rMat = {{{0, sign, 0}, {0, 0, sign}, {1, 0, 0}}};
+        boxes[BOXTAILSITTERHOVER] = false;
+        step();
+        EXPECT_GT(sign * command.rate.z, 29);
+        EXPECT_NEAR(command.rate.x, 0, .01f);
+        EXPECT_NEAR(command.rate.y, 0, .01f);
+        const auto follow = [&]() {
+            vector3_t forward, left, up;
+            ASSERT_TRUE(tailsitterKnifeFrame(&forward, &left, &up));
+            for (int i = 0; i < 3; i++) {
+                rMat.m[NWU_N][i] = forward.v[i];
+                rMat.m[NWU_W][i] = left.v[i];
+                rMat.m[NWU_U][i] = up.v[i];
+            }
+            step();
+        };
+        for (int i = 0; i < 200; i++) {
+            follow();
+            if (rMat.m[NWU_U][X] > sqrtf(0.5f)) {
+                EXPECT_NEAR(command.rate.x, 0, .1f);
+            }
+        }
+        EXPECT_GT(sign * command.rate.x, 0);
+        EXPECT_GT(command.rate.y, 0);
+        // A held stick keeps the same body axes through sensor loss mid-roll.
+        vector3_t forward, left, up;
+        ASSERT_TRUE(tailsitterKnifeFrame(&forward, &left, &up));
+        validImu = false;
+        step();
+        ASSERT_EQ(TAILSITTER_RC_RECOVERY, tailsitterRcFrame());
+        const vector3_t held = {{0.6f, -0.3f, 0.2f}};
+        const auto body = tailsitterMapSticks(tailsitterRcFrame(), held);
+        for (int i = 0; i < 3; i++) {
+            EXPECT_NEAR(body.v[i], .6f * forward.v[i] - .3f * left.v[i] + .2f * up.v[i], .001f);
+        }
+        validImu = true;
+        step();
+        ASSERT_EQ(TS_TO_CRUISE, tailsitterState());
+        const float before = tailsitterReferenceAngleDeg();
+        boxes[BOXTAILSITTERHOVER] = true;
+        follow();
+        EXPECT_GT(tailsitterReferenceAngleDeg(), before);
+        EXPECT_LT(sign * command.rate.x, 0);
+        validImu = false;
+        step();
+        ASSERT_EQ(TS_RATE_RECOVERY, tailsitterState());
+        validImu = true;
+        step();
+        ASSERT_EQ(TS_TO_HOVER, tailsitterState());
+        for (int i = 0; i < 360 && !tailsitterInHover(); i++) {
+            follow();
+        }
+        EXPECT_TRUE(tailsitterInHover());
+        boxes[BOXTAILSITTERHOVER] = false;
+        step();
+        for (int i = 0; i < 650 && !tailsitterInCruise(); i++) {
+            follow();
+        }
+        EXPECT_TRUE(tailsitterInCruise());
+        EXPECT_NEAR(rMat.m[NWU_N][X], 1.0f, 0.001f);
+    }
+}
+
+TEST_F(TailsitterTest, KnifeDepartureAfterStaleSampleCanRollAtCruiseElevation)
+{
+    for (const int offset : {-450, -150, 450}) {
+        SetUp();
+        profile.angle_pitch_offset = offset;
+        tailsitterConfigMutable()->pilotOrientation = TAILSITTER_RIGHT_WING;
+        tailsitterConfigMutable()->knifeEdgeAngleDeg = 15;
+        flightModeFlags = ANGLE_MODE;
+        armHover();
+        rMat = {{{0, -1, 0}, {0, 0, -1}, {1, 0, 0}}};
+        boxes[BOXTAILSITTERHOVER] = false;
+        validImu = false;
+        step();
+        EXPECT_EQ(TS_RATE_RECOVERY, tailsitterState());
+        validImu = true;
+        step();
+        ASSERT_EQ(TS_TO_CRUISE, tailsitterState());
+        bool interrupted = false;
+        for (int i = 0; i < 920 && !tailsitterInCruise(); ++i) {
+            vector3_t forward, left, up;
+            ASSERT_TRUE(tailsitterKnifeFrame(&forward, &left, &up));
+            for (int axis = 0; axis < 3; ++axis) {
+                rMat.m[NWU_N][axis] = forward.v[axis];
+                rMat.m[NWU_W][axis] = left.v[axis];
+                rMat.m[NWU_U][axis] = up.v[axis];
+            }
+            // The fade reduces authority, not the geometry of the stick frame.
+            if (!interrupted && command.weight > 0 && command.weight < 0.5f) {
+                validImu = false;
+                step();
+                ASSERT_EQ(TS_RATE_RECOVERY, tailsitterState());
+                EXPECT_NEAR(tailsitterReferenceAngleDeg(), -offset * .1f, .01f);
+                const auto body = tailsitterMapSticks(TAILSITTER_RC_RECOVERY, {{1, 0, 0}});
+                EXPECT_NEAR(body.z, forward.z, .001f);
+                validImu = true;
+                interrupted = true;
+            }
+            step();
+        }
+        EXPECT_TRUE(interrupted);
+        EXPECT_TRUE(tailsitterInCruise());
+        EXPECT_NEAR(rMat.m[NWU_U][X], sinf(DEGREES_TO_RADIANS(-offset * .1f)), .001f);
+        EXPECT_NEAR(rMat.m[NWU_U][Y], 0.0f, .001f);
+    }
+}
+
+TEST_F(TailsitterTest, TippedDepartureStartsAtMeasuredAttitudeOnTheSelectedBearing)
+{
+    for (const auto side : {TAILSITTER_LEFT_WING, TAILSITTER_RIGHT_WING}) {
+        for (float pitch : {30.0f, 79.9f, 80.1f}) {
+            SetUp();
+            tailsitterConfigMutable()->pilotOrientation = side;
+            const float sign = side == TAILSITTER_LEFT_WING ? 1.0f : -1.0f;
+            if (pitch == 30.0f) {
+                tailsitterConfigMutable()->thrustTrimDeg = side == TAILSITTER_LEFT_WING ? 7 : -7;
+            }
+            flightModeFlags = ANGLE_MODE;
+            armHover();
+            // Wings level, nose north. The selected wing points west or east.
+            const float s = sinf(DEGREES_TO_RADIANS(pitch));
+            const float c = cosf(DEGREES_TO_RADIANS(pitch));
+            rMat = {{{c, 0, -s}, {0, 1, 0}, {s, 0, c}}};
+            boxes[BOXTAILSITTERHOVER] = false;
+            step();
+            ASSERT_EQ(TS_TO_CRUISE, tailsitterState());
+            EXPECT_LE(vector3Norm(&command.rate), 32);
+            vector3_t forward, left, up;
+            ASSERT_TRUE(tailsitterKnifeFrame(&forward, &left, &up));
+            EXPECT_NEAR(up.x, s, .006f);
+            EXPECT_NEAR(up.y, 0, .006f);
+            EXPECT_NEAR(up.z, c, .006f);
+            EXPECT_NEAR(forward.y, sign, .006f);
+            for (int i = 0; i < 650 && !tailsitterInCruise(); ++i) {
+                ASSERT_TRUE(tailsitterKnifeFrame(&forward, &left, &up));
+                for (int axis = 0; axis < 3; ++axis) {
+                    rMat.m[NWU_N][axis] = -sign * left.v[axis];
+                    rMat.m[NWU_W][axis] = sign * forward.v[axis];
+                    rMat.m[NWU_U][axis] = up.v[axis];
+                }
+                step();
+            }
+            EXPECT_TRUE(tailsitterInCruise());
+            EXPECT_NEAR(rMat.m[NWU_W][X], sign, .001f);
+            EXPECT_NEAR(rMat.m[NWU_U][Y], 0.0f, .001f);
+        }
     }
 }

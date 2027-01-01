@@ -1308,6 +1308,7 @@ const clivalue_t valueTable[] = {
 #if ENABLE_TAILSITTER
     { PARAM_NAME_TAILSITTER_THRUST_TRIM, VAR_INT8 | MASTER_VALUE, .config.minmax = { TAILSITTER_THRUST_TRIM_MIN, TAILSITTER_THRUST_TRIM_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, thrustTrimDeg) },
     { PARAM_NAME_TAILSITTER_HOVER_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_HOVER_ANGLE_MIN, TAILSITTER_HOVER_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, hoverAngleDeg) },
+    { PARAM_NAME_TAILSITTER_KNIFE_EDGE_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_KNIFE_EDGE_ANGLE_MIN, TAILSITTER_KNIFE_EDGE_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, knifeEdgeAngleDeg) },
     { PARAM_NAME_TAILSITTER_PILOT_ORIENTATION, VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_TAILSITTER_PILOT_ORIENTATION }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, pilotOrientation) },
     { PARAM_NAME_TAILSITTER_RATE_TO_HOVER, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_HOVER_MIN, TAILSITTER_RATE_TO_HOVER_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToHoverDps) },
     { PARAM_NAME_TAILSITTER_RATE_TO_CRUISE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { TAILSITTER_RATE_TO_CRUISE_MIN, TAILSITTER_RATE_TO_CRUISE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, rateToCruiseDps) },
@@ -2225,7 +2226,8 @@ const clivalue_t valueTable[] = {
 #if ENABLE_TAILSITTER
     { PARAM_NAME_AP_VTOL_TRANSITION_DISTANCE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, VTOL_TRANSITION_DISTANCE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, vtolTransitionDistanceM) },
     { PARAM_NAME_AP_TAILSITTER_CRASH_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_CRASH_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, crashAngleDeg) },
-    { PARAM_NAME_AP_TAILSITTER_MIN_THROTTLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_MIN_THROTTLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, minThrottlePercent) },
+    { PARAM_NAME_AP_TAILSITTER_THROTTLE_FLOOR, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_THROTTLE_FLOOR_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, throttleFloorPercent) },
+    { PARAM_NAME_AP_TAILSITTER_MAX_SINK_RATE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_MAX_SINK_RATE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, maxSinkRate) },
 #endif
 #if !defined(USE_WING) || ENABLE_TAILSITTER
     { PARAM_NAME_AP_LANDING_ALTITUDE_M,  VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 5, 200 },     PG_AUTOPILOT, offsetof(autopilotConfig_t, landingAltitudeM) },

@@ -910,6 +910,7 @@ extern "C" {
     bool tailsitterInCruise(void) { return armingFlags && !testTailsitterActive; }
     bool tailsitterInHover(void) { return testTailsitterActive; }
     float tailsitterReferenceAngleDeg(void) { return testTailsitterActive ? 90.0f - tailsitterConfig()->thrustTrimDeg : 0.0f; }
+    bool tailsitterKnifeFrame(vector3_t *, vector3_t *, vector3_t *) { return false; }
     float tailsitterForwardFlightWeight(void) { return testTailsitterActive ? 0.0f : 1.0f; }
 #endif
     void pinioBoxTaskControl(void) {}

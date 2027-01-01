@@ -91,6 +91,13 @@ attitudeEulerAngles_t imuControlAttitude(void)
     angles.values.yaw = lrintf(heading * 10);
     return angles;
 }
+static int pilotOffset;
+attitudeEulerAngles_t imuPilotAttitude(void)
+{
+    auto pilot = imuControlAttitude();
+    pilot.values.yaw = (pilot.values.yaw + pilotOffset + 3600) % 3600;
+    return pilot;
+}
 static bool headingValid, attitudeFresh, failed, commandSent, commandHover;
 static float wingWeight, rollDeg, pitchDeg, yawRate, throttleCmd;
 
@@ -159,6 +166,7 @@ protected:
         armingFlags = ARMED;
         flightModeFlags = ALT_HOLD_MODE | POS_HOLD_MODE;
         clockUs = 1000000;
+        pilotOffset = 0;
         climbActive = false;
         sticks = {};
         rate = wingWeight = 0;
@@ -186,7 +194,8 @@ protected:
         cfg.stickDeadband = 50;
         tailsitterConfigMutable()->thrustTrimDeg = 0;
         tailsitterConfigMutable()->hoverAngleDeg = 25;
-        tailsitterConfigMutable()->minThrottlePercent = 65;
+        tailsitterConfigMutable()->throttleFloorPercent = 15;
+        tailsitterConfigMutable()->maxSinkRate = 20;
         autopilotWingConfigMutable()->cruiseThrottle = 26;
         rxConfigMutable()->mincheck = 1050;
         rcCommand[FD_YAW] = 0;
@@ -219,7 +228,15 @@ TEST_F(TailsitterNavTest, MinPowerOnlyOnAutomaticDemandAndCruiseCarry)
     goal.altitudeM = -30;
     estimate.velocity.z = 1000;
     ASSERT_TRUE(step());
-    EXPECT_NEAR(throttle, .65f * 450 / 950, 1e-5);
+    EXPECT_NEAR(throttle, .15f, 1e-5);
+    autopilotConfigMutable()->hoverThrottle = 1470;
+    rxConfigMutable()->mincheck = 1100;
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(throttle, .15f, 1e-5);
+    tailsitterConfigMutable()->throttleFloorPercent = 0;
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(throttle, 0, 1e-5);
+    rxConfigMutable()->mincheck = 1050;
     wingWeight = 1;
     ASSERT_TRUE(step());
     EXPECT_NEAR(.26f, throttle, 1e-5);
@@ -227,6 +244,60 @@ TEST_F(TailsitterNavTest, MinPowerOnlyOnAutomaticDemandAndCruiseCarry)
     estimate.velocity.z = -1000;
     ASSERT_TRUE(step());
     EXPECT_NEAR(850.0f / 950, throttle, 1e-5);
+}
+
+TEST_F(TailsitterNavTest, SinkLimitRestrictsPositionAndVelocityDemandOnlyOnDescent)
+{
+    goal.rateLimitMps = 5;
+    goal.altitudeM = 0;
+    goal.climbMps = -5;
+    tailsitterConfigMutable()->throttleFloorPercent = 0;
+    ASSERT_TRUE(step());
+    // Default gains: 200 cm/s gives 180 us of P and 120 us of feedforward.
+    EXPECT_NEAR(throttle, (450 - 180 - 120 - .15f) / 950, 1e-5);
+    tailsitterConfigMutable()->maxSinkRate = 0;
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(throttle, 50.0f / 950, 1e-5);
+    goal.altitudeM = 10;
+    goal.climbMps = 5;
+    ASSERT_TRUE(step());
+    const float climb = throttle;
+    tailsitterConfigMutable()->maxSinkRate = 20;
+    ASSERT_TRUE(step());
+    EXPECT_FLOAT_EQ(throttle, climb);
+}
+
+TEST_F(TailsitterNavTest, SinkLimitCapsLandingWithoutSpeedingUpTouchdown)
+{
+    estimate.position.z = 6000;
+    goal.altitudeM = 60;
+    rate = 500;
+    ASSERT_TRUE(step());
+    EXPECT_FLOAT_EQ(200, autopilotLandingRateCmS());
+    EXPECT_FLOAT_EQ(5998, autopilotLandingTargetAltitudeCm());
+    tailsitterConfigMutable()->maxSinkRate = 0;
+    ASSERT_TRUE(step());
+    EXPECT_FLOAT_EQ(500, autopilotLandingRateCmS());
+    EXPECT_FLOAT_EQ(5993, autopilotLandingTargetAltitudeCm());
+}
+
+TEST_F(TailsitterNavTest, HoverLegLimitsInheritedDescentAndResetsOnNextLeg)
+{
+    estimate.position.z = 6000;
+    const vector3_t ground = {};
+    positionNavSetTargetEf(&ground, 10, 1, 1, true, nullptr, nullptr);
+    positionNavSetVerticalProfile(5, 60);
+    ASSERT_FLOAT_EQ(-500, positionNavGetTargetVelocityCmS().z);
+    positionNavSetTargetEf(&ground, 10, 1, 1, true, nullptr, nullptr);
+    positionNavSetVerticalProfile(5, 60);
+    positionNavSetSinkLimit(2);
+    EXPECT_FLOAT_EQ(-200, positionNavGetTargetVelocityCmS().z);
+    positionNavUpdate(.1f, &estimate);
+    EXPECT_NEAR(5980, positionNavGetTargetAltitudeCm(), .01f);
+    positionNavClearTarget();
+    positionNavSetTargetEf(&ground, 10, 1, 1, true, nullptr, nullptr);
+    positionNavSetVerticalProfile(5, 60);
+    EXPECT_FLOAT_EQ(-500, positionNavGetTargetVelocityCmS().z);
 }
 
 TEST_F(TailsitterNavTest, NativeLandingRampResetsAfterRelease)
@@ -398,6 +469,29 @@ TEST_F(TailsitterNavTest, DisabledPositionIntegralLeavesOnlyThePositionCorrectio
     estimate.position.x = 0;
     ASSERT_TRUE(step());
     EXPECT_NEAR(0, rollDeg, .01f);
+}
+
+TEST_F(TailsitterNavTest, HoverYawUsesPilotForwardForRescueAndMissionBearings)
+{
+    flightModeFlags = AUTOPILOT_MODE | ALT_HOLD_MODE | POS_HOLD_MODE;
+    goal.pilot = false;
+    const vector3_t north = {{0, 80, 10}};
+    positionNavSetTargetEf(&north, 5, 2, .5f, true, nullptr, nullptr);
+    autopilotConfigMutable()->yawMode = YAW_MODE_BEARING;
+    pilotOffset = -900;
+    orient(90, 90);
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(0, yawRate, .01f);
+    climbActive = true;
+    climbBearing = 0;
+    ASSERT_TRUE(step());
+    EXPECT_NEAR(0, yawRate, .01f);
+    orient(90, 0);
+    ASSERT_TRUE(step());
+    EXPECT_LT(yawRate, 0);
+    pilotOffset = 900;
+    ASSERT_TRUE(step());
+    EXPECT_GT(yawRate, 0);
 }
 
 TEST_F(TailsitterNavTest, ClimbUsesTheHoverYawLawAndRecoversWithoutAStoredTurn)

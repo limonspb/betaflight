@@ -35,10 +35,13 @@ PG_RESET_TEMPLATE(tailsitterConfig_t, tailsitterConfig,
     .rateToHoverDps = 25,
     .rateToCruiseDps = 30,
     .pilotOrientation = TAILSITTER_BELLY,
-    .minThrottlePercent = 65,
     .crashAngleDeg = 70,
+    .legacyMinThrottlePercent = 65, // Preserve the previous default on downgrade.
     .vtolTransitionDistanceM = 30,
     .gpsRescueVtolLand = 0,
+    .knifeEdgeAngleDeg = 45,
+    .throttleFloorPercent = 15,
+    .maxSinkRate = 20,
 );
 
 void validateTailsitterConfig(void)
@@ -50,11 +53,13 @@ void validateTailsitterConfig(void)
     config->gpsRescueVtolLand = config->gpsRescueVtolLand == 1;
     config->thrustTrimDeg = constrain(config->thrustTrimDeg, TAILSITTER_THRUST_TRIM_MIN, TAILSITTER_THRUST_TRIM_MAX);
     config->hoverAngleDeg = constrain(config->hoverAngleDeg, TAILSITTER_HOVER_ANGLE_MIN, TAILSITTER_HOVER_ANGLE_MAX);
+    config->knifeEdgeAngleDeg = constrain(config->knifeEdgeAngleDeg, TAILSITTER_KNIFE_EDGE_ANGLE_MIN, TAILSITTER_KNIFE_EDGE_ANGLE_MAX);
     config->rateToHoverDps = constrain(config->rateToHoverDps, TAILSITTER_RATE_TO_HOVER_MIN, TAILSITTER_RATE_TO_HOVER_MAX);
     config->rateToCruiseDps = constrain(config->rateToCruiseDps, TAILSITTER_RATE_TO_CRUISE_MIN, TAILSITTER_RATE_TO_CRUISE_MAX);
     config->crashAngleDeg = MIN(config->crashAngleDeg, TAILSITTER_CRASH_ANGLE_MAX);
     config->vtolTransitionDistanceM = MIN(config->vtolTransitionDistanceM, VTOL_TRANSITION_DISTANCE_MAX);
-    config->minThrottlePercent = MIN(config->minThrottlePercent, TAILSITTER_MIN_THROTTLE_MAX);
+    config->throttleFloorPercent = MIN(config->throttleFloorPercent, TAILSITTER_THROTTLE_FLOOR_MAX);
+    config->maxSinkRate = MIN(config->maxSinkRate, TAILSITTER_MAX_SINK_RATE_MAX);
 }
 
 #endif
