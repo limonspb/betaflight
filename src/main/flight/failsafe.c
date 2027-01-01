@@ -608,7 +608,15 @@ FAST_CODE_NOINLINE void failsafeUpdateState(void)
                     failsafeState.phase = FAILSAFE_RX_LOSS_RECOVERED;
                     reprocessState = true;
                 } else if (receivingRxData && !failsafeGcsLossActive()) {
-                    // the RC link is back: hold the mission until the pilot takes over
+                    // Centered sticks keep a running mission in control. Only a pending Rescue can time out.
+#if ENABLE_RESCUE_PLAN
+                    if (!FLIGHT_MODE(AUTOPILOT_MODE)
+                        && cmp32(millis(), failsafeState.autopilotEngageDeadline) >= 0
+                        && flightPlanNavIsRescueStaged()) {
+                        failsafeState.phase = FAILSAFE_RX_LOSS_RECOVERED;
+                        reprocessState = true;
+                    }
+#endif
                 } else if (!armed) {
                     failsafeState.phase = FAILSAFE_LANDED;
                     reprocessState = true;
@@ -649,6 +657,12 @@ FAST_CODE_NOINLINE void failsafeUpdateState(void)
                 } else {
                     beeperMode = BEEPER_RX_LOST_LANDING;
                 }
+#if ENABLE_RESCUE_PLAN
+                if (failsafeState.phase != FAILSAFE_AUTOPILOT) {
+                    // A later AUTOPILOT request must not pick up this return.
+                    flightPlanNavCancelStagedRescue();
+                }
+#endif
                 break;
 #endif
             case FAILSAFE_LANDED:

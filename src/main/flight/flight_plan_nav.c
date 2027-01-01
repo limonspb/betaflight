@@ -2180,6 +2180,16 @@ bool flightPlanNavStageRescuePlan(void)
     return true;
 }
 
+bool flightPlanNavIsRescueStaged(void)
+{
+    return fp.stagedCount > 0;
+}
+
+void flightPlanNavCancelStagedRescue(void)
+{
+    fp.stagedCount = 0;
+}
+
 bool flightPlanNavIsRescuePlanActive(void)
 {
     return fp.active && fp.isRescuePlan && !fp.missionReturn;
