@@ -128,6 +128,45 @@ protected:
     }
 };
 
+#if ENABLE_TAILSITTER
+extern "C" {
+#include "flight/tailsitter.h"
+bool tailsitterActive(void) { return true; }
+bool tailsitterUsesHoverFrame(void) { return true; }
+void tailsitterSetSwitchAssigned(bool) {}
+bool rxAreFlightChannelsValid(void) { return failsafeIsReceivingRxData(); }
+}
+
+TEST_F(FlightFailsafeWingTest, NeutralLinkCannotExtendABlockedHoverRescue)
+{
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
+    loseRx(THROTTLE_HIGH);
+    ASSERT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    // The signal returns with centered sticks, but the mode never engages.
+    sysTickUptime += 1100;
+    failsafeOnValidDataReceived();
+    ASSERT_TRUE(failsafeIsReceivingRxData());
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
+    EXPECT_FALSE(failsafeIsActive());
+    EXPECT_EQ(0, disarmCalls);
+}
+
+TEST_F(FlightFailsafeWingTest, NeutralLinkKeepsAnEngagedHoverRescue)
+{
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
+    loseRx(THROTTLE_HIGH);
+    ENABLE_FLIGHT_MODE(AUTOPILOT_MODE);
+    testFlightPlanActive = testRescueActive = true;
+    sysTickUptime += 1100;
+    failsafeOnValidDataReceived();
+    ASSERT_TRUE(failsafeIsReceivingRxData());
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    EXPECT_TRUE(failsafeIsActive());
+}
+#endif
+
 TEST_F(FlightFailsafeWingTest, AltitudeHoldFliesItsOwnThrottleSoALowStickIsNoReasonToDisarm)
 {
     ENABLE_FLIGHT_MODE(ALT_HOLD_MODE);

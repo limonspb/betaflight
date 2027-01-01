@@ -340,6 +340,10 @@
 
 #endif // USE_GPS_RESCUE
 
+#if ENABLE_TAILSITTER && ENABLE_RESCUE_PLAN
+#define PARAM_NAME_GPS_RESCUE_VTOL_LAND "gps_rescue_vtol_land"
+#endif
+
 #ifdef USE_GPS_LAP_TIMER
 #define PARAM_NAME_GPS_LAP_TIMER_GATE_LAT "gps_lap_timer_gate_lat"
 #define PARAM_NAME_GPS_LAP_TIMER_GATE_LON "gps_lap_timer_gate_lon"
@@ -377,6 +381,10 @@
 #define PARAM_NAME_TAILSITTER_HOVER_ANGLE "tailsitter_hover_angle"
 #define PARAM_NAME_TAILSITTER_KNIFE_EDGE_ANGLE "tailsitter_knife_edge_angle"
 #define PARAM_NAME_TAILSITTER_PILOT_ORIENTATION "tailsitter_pilot_orientation"
+#define PARAM_NAME_AP_VTOL_TRANSITION_DISTANCE "ap_vtol_transition_distance"
+#define PARAM_NAME_AP_TAILSITTER_CRASH_ANGLE "ap_tailsitter_crash_angle"
+#define PARAM_NAME_AP_TAILSITTER_THROTTLE_FLOOR "ap_tailsitter_throttle_floor"
+#define PARAM_NAME_AP_TAILSITTER_MAX_SINK_RATE "ap_tailsitter_max_sink_rate"
 #define PARAM_NAME_TAILSITTER_RATE_TO_HOVER "tailsitter_rate_to_hover"
 #define PARAM_NAME_TAILSITTER_RATE_TO_CRUISE "tailsitter_rate_to_cruise"
 #endif

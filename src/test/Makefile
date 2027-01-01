@@ -47,7 +47,8 @@ althold_unittest_DEFINES := \
 		USE_POSITION_HOLD= \
 		ENABLE_FLIGHT_PLAN=1
 
-autopilot_wing_unittest_SRC := \
+autopilot_wing_unittest_SRC = \
+		$(if $(filter tailsitter,$1),$(USER_DIR)/flight/tailsitter_landing.c $(USER_DIR)/flight/autopilot_multirotor.c) \
 		$(USER_DIR)/flight/autopilot_wing.c \
 		$(USER_DIR)/flight/alt_hold_wing.c \
 		$(USER_DIR)/flight/landing_wing.c \
@@ -65,7 +66,8 @@ autopilot_wing_unittest_SRC := \
 		$(USER_DIR)/common/vector.c \
 		$(USER_DIR)/common/filter.c
 
-autopilot_wing_unittest_DEFINES := \
+autopilot_wing_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
 		USE_WING= \
 		USE_LAUNCH_WING= \
 		USE_ALTITUDE_HOLD= \
@@ -396,7 +398,8 @@ flight_failsafe_wing_unittest_SRC := \
 		$(USER_DIR)/flight/failsafe.c \
 		$(USER_DIR)/pg/autopilot.c
 
-flight_failsafe_wing_unittest_DEFINES := \
+flight_failsafe_wing_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
 		USE_WING= \
 		USE_LAUNCH_WING= \
 		USE_ALTITUDE_HOLD= \
@@ -418,7 +421,7 @@ flight_failsafe_rescue_unittest_DEFINES := \
 		ENABLE_RESCUE_PLAN=1
 
 
-flight_imu_unittest_SRC := \
+flight_imu_unittest_SRC = \
 		$(USER_DIR)/common/bitarray.c \
 		$(USER_DIR)/common/maths.c \
 		$(USER_DIR)/common/vector.c \
@@ -426,11 +429,13 @@ flight_imu_unittest_SRC := \
 		$(USER_DIR)/config/feature.c \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/flight/position.c \
+		$(if $(filter tailsitter,$1),$(USER_DIR)/flight/tailsitter_heading.c) \
 		$(USER_DIR)/flight/imu.c \
 		$(USER_DIR)/pg/autopilot_wing.c
 
-flight_imu_unittest_DEFINES := \
-		USE_WING=
+flight_imu_unittest_DEFINES = \
+		USE_WING= \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1)
 
 
 flight_mixer_unittest_SRC := \
@@ -1000,7 +1005,8 @@ telemetry_mavlink_mission_unittest_SRC := \
 		$(USER_DIR)/pg/flight_plan.c \
 		$(USER_DIR)/pg/autopilot.c
 
-telemetry_mavlink_mission_unittest_DEFINES := \
+telemetry_mavlink_mission_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),USE_WING= ENABLE_TAILSITTER=1) \
 		USE_GPS= \
 		USE_FLIGHT_PLAN= \
 		ENABLE_FLIGHT_PLAN=1 \
@@ -1027,6 +1033,8 @@ telemetry_mavlink_mission_wing_unittest_DEFINES := \
 		USE_TELEMETRY= \
 		USE_TELEMETRY_MAVLINK= \
 		ENABLE_TELEMETRY_MAVLINK_MISSION=1
+
+telemetry_mavlink_mission_unittest.tailsitter_C_FLAGS := $(telemetry_mavlink_mission_unittest_C_FLAGS)
 
 transponder_ir_unittest_SRC := \
 		$(USER_DIR)/drivers/transponder_ir_ilap.c \
@@ -1186,7 +1194,6 @@ tailsitter_rc_unittest_LDFLAGS := -Wl,--gc-sections
 endif
 
 tailsitter_unittest_SRC := \
-		$(USER_DIR)/flight/tailsitter_heading.c \
 		$(USER_DIR)/flight/tailsitter.c \
 		$(USER_DIR)/pg/tailsitter.c \
 		$(USER_DIR)/pg/pg.c \
@@ -1195,10 +1202,38 @@ tailsitter_unittest_SRC := \
 		$(USER_DIR)/common/maths.c \
 		$(USER_DIR)/common/vector.c
 
+tailsitter_plan_unittest_SRC := \
+		$(USER_DIR)/flight/position_nav.c \
+		$(USER_DIR)/flight/tailsitter_plan.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_plan_unittest_DEFINES := USE_WING= ENABLE_TAILSITTER=1 USE_ACC= ENABLE_FLIGHT_PLAN=1
+
+tilt_unittest_SRC := $(USER_DIR)/common/maths.c $(USER_DIR)/common/vector.c
+
+tailsitter_landing_unittest_SRC := \
+		$(USER_DIR)/flight/tailsitter_landing.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_landing_unittest_DEFINES := USE_WING= ENABLE_TAILSITTER=1 USE_ACC= ENABLE_FLIGHT_PLAN=1 USE_ALTITUDE_HOLD=
+
+tailsitter_nav_unittest_SRC := \
+		$(USER_DIR)/flight/autopilot_multirotor.c \
+		$(USER_DIR)/flight/position_nav.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/flight/tailsitter_nav.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/vector.c
+
+tailsitter_nav_unittest_DEFINES := USE_WING= USE_POSITION_HOLD= USE_ALTITUDE_HOLD= ENABLE_TAILSITTER=1 USE_ACC= ENABLE_FLIGHT_PLAN=1 ENABLE_RESCUE_PLAN=1
+
 tailsitter_unittest_DEFINES := \
+		ENABLE_FLIGHT_PLAN=1 \
 		USE_WING= \
 		ENABLE_TAILSITTER=1 \
-		ENABLE_RESCUE_PLAN=0 \
+		ENABLE_RESCUE_PLAN=1 \
 		USE_FEEDFORWARD= \
 		USE_ACC=
 
@@ -1208,7 +1243,8 @@ position_estimator_unittest_SRC := \
 		$(USER_DIR)/common/maths.c \
 		$(USER_DIR)/common/vector.c
 
-position_estimator_unittest_DEFINES := \
+position_estimator_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1 USE_WING=) \
 		USE_GPS= \
 		USE_BARO= \
 		USE_RANGEFINDER= \
@@ -1242,7 +1278,8 @@ flight_plan_nav_unittest_DEFINES := \
 
 flight_plan_nav_wing_unittest_C_FLAGS := -ffast-math
 
-flight_plan_nav_wing_unittest_SRC := \
+flight_plan_nav_wing_unittest_SRC = \
+		$(if $(filter tailsitter,$1),$(USER_DIR)/flight/tailsitter_plan.c) \
 		$(USER_DIR)/flight/flight_plan_nav.c \
 		$(USER_DIR)/flight/flight_plan_nav_wing.c \
 		$(USER_DIR)/pg/autopilot.c \
@@ -1252,7 +1289,8 @@ flight_plan_nav_wing_unittest_SRC := \
 		$(USER_DIR)/common/maths.c \
 		$(USER_DIR)/common/vector.c
 
-flight_plan_nav_wing_unittest_DEFINES := \
+flight_plan_nav_wing_unittest_DEFINES = \
+		$(if $(filter tailsitter,$1),ENABLE_TAILSITTER=1) \
 		USE_WING= \
 		USE_GPS= \
 		USE_GPS_RESCUE= \
@@ -1260,6 +1298,8 @@ flight_plan_nav_wing_unittest_DEFINES := \
 		USE_ALTITUDE_HOLD= \
 		ENABLE_FLIGHT_PLAN=1 \
 		ENABLE_RESCUE_PLAN=1
+
+flight_plan_nav_wing_unittest.tailsitter_C_FLAGS := $(flight_plan_nav_wing_unittest_C_FLAGS)
 
 flight_plan_capture_unittest_SRC := \
 		$(USER_DIR)/flight/flight_plan_capture.c \
@@ -1601,7 +1641,10 @@ TEST_BASENAMES = $(TEST_SRCS:$(TEST_DIR)/%.cc=%)
 TESTS = $(TEST_BASENAMES)
 TESTS += arming_prevention_unittest.tailsitter
 TESTS += $(addprefix accgyro_spi_lsm6dsv16x_unittest.,16x 32x 320x)
-TESTS += osd_unittest.tailsitter
+TESTS += flight_failsafe_wing_unittest.tailsitter
+TESTS += autopilot_wing_unittest.tailsitter flight_imu_unittest.tailsitter flight_plan_nav_wing_unittest.tailsitter
+TESTS += osd_unittest.tailsitter position_estimator_unittest.tailsitter
+TESTS += telemetry_mavlink_mission_unittest.tailsitter
 TESTS += $(addprefix um32_uart_bidir_unittest.,nopulldown no_board_bias no_board_bias_nopulldown)
 
 # All Google Test headers.  Usually you shouldn't change this
