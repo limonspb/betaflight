@@ -124,6 +124,10 @@ static bool waypointIsPositional(const waypoint_t *wp)
     case WAYPOINT_TYPE_HOLD:
     case WAYPOINT_TYPE_LAND:
     case WAYPOINT_TYPE_TAKEOFF:
+#if ENABLE_TAILSITTER
+    case WAYPOINT_TYPE_VTOL_TAKEOFF:
+    case WAYPOINT_TYPE_VTOL_LAND:
+#endif
         return true;
     default:
         return false;
