@@ -37,6 +37,10 @@
 #define TAILSITTER_RATE_TO_HOVER_MAX 180
 #define TAILSITTER_RATE_TO_CRUISE_MIN 10
 #define TAILSITTER_RATE_TO_CRUISE_MAX 180
+#define TAILSITTER_THROTTLE_FLOOR_MAX 100
+#define TAILSITTER_MAX_SINK_RATE_MAX 200
+#define TAILSITTER_CRASH_ANGLE_MAX 90
+#define VTOL_TRANSITION_DISTANCE_MAX 200
 
 typedef enum {
     TAILSITTER_BELLY,
@@ -51,11 +55,10 @@ typedef struct tailsitterConfig_s {
     uint8_t rateToCruiseDps;
     uint8_t reservedV2; // Keep the saved offsets of the following fields.
     uint8_t pilotOrientation;
-    // Keep navigation settings when switching between manual and GPS builds.
-    uint8_t legacyVtolLand;
+    uint8_t legacyVtolLand; // The old default ON did not imply an opt-in.
     uint8_t legacyMinThrottlePercent;
     uint8_t crashAngleDeg;
-    uint8_t reserved[7];
+    uint8_t reserved[7]; // Former navigation gains in longer v2 records.
     uint8_t vtolTransitionDistanceM;
     uint8_t gpsRescueVtolLand;
     uint8_t knifeEdgeAngleDeg;
@@ -65,6 +68,12 @@ typedef struct tailsitterConfig_s {
 
 PG_DECLARE(tailsitterConfig_t, tailsitterConfig);
 void validateTailsitterConfig(void);
+
+static inline float tailsitterSinkLimitCmS(float limitCmS)
+{
+    const float maxSinkCmS = tailsitterConfig()->maxSinkRate * 10.0f;
+    return maxSinkCmS > 0 && maxSinkCmS < limitCmS ? maxSinkCmS : limitCmS;
+}
 
 static inline float tailsitterHoverTiltDeg(void)
 {

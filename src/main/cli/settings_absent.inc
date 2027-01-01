@@ -469,6 +469,9 @@
 #if !(defined(USE_GPS) && (defined(USE_GPS_RESCUE) && (!defined(USE_WING) || ENABLE_RESCUE_PLAN)))
     0xa246, // gps_rescue_allow_arming_without_fix
 #endif
+#if !(defined(USE_GPS) && (ENABLE_TAILSITTER && ENABLE_RESCUE_PLAN))
+    0xef77, // gps_rescue_vtol_land
+#endif
 #if !(defined(USE_GPS) && defined(USE_GPS_LAP_TIMER))
     0xd66b, // gps_lap_timer_gate_lat
 #endif
@@ -2044,121 +2047,136 @@
 #if !defined(USE_OSD)
     0x7681, // pilot_name
 #endif
-#if defined(USE_WING)
+#if !ENABLE_TAILSITTER
+    0x568e, // ap_vtol_transition_distance
+#endif
+#if !ENABLE_TAILSITTER
+    0x5fd5, // ap_tailsitter_crash_angle
+#endif
+#if !ENABLE_TAILSITTER
+    0x83c4, // ap_tailsitter_throttle_floor
+#endif
+#if !ENABLE_TAILSITTER
+    0x0498, // ap_tailsitter_max_sink_rate
+#endif
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xffd3, // ap_landing_altitude_m
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x1485, // ap_hover_throttle
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x07d8, // ap_throttle_min
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x6ea7, // ap_throttle_max
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x9eea, // ap_altitude_p
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xeae1, // ap_altitude_i
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xe256, // ap_altitude_d
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xe709, // ap_altitude_a
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xecb0, // ap_altitude_f
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x3b60, // ap_position_p
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x7b07, // ap_position_i
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x207c, // ap_position_d
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x669f, // ap_position_a
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x1f56, // ap_position_f
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xcdeb, // ap_position_cutoff
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xf01e, // ap_stop_threshold
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xc89f, // ap_max_angle
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x6ed3, // ap_max_yaw_rate
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x05bf, // ap_yaw_p
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0x9075, // ap_velocity_drag_coeff
 #endif
-#if defined(USE_WING)
+#if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xaacc, // ap_max_velocity
 #endif
 #if !ENABLE_FLIGHT_PLAN
     0x1cca, // ap_waypoint_arrival_radius
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0xe672, // ap_waypoint_hold_radius
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0xd74a, // ap_stick_deadband
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x206b, // ap_throttle_deadband
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0x32d3, // ap_yaw_mode
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0x6384, // ap_min_forward_velocity
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x5b22, // ap_nav_corner_speed
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x402e, // ap_nav_corner_delta_v
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x59d3, // ap_nav_decel
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0xed8c, // ap_nav_accel
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0xa00d, // ap_nav_carrot_lead_time
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x8e6e, // ap_nav_carrot_lead_max
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x7ad8, // ap_nav_preturn_dist
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0x13e6, // ap_velocity_buildup_max_pitch
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x01b8, // ap_max_turn_rate
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x6754, // ap_hold_orbit_radius
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER) && !defined(USE_WING))
     0x3d24, // ap_hold_figure8_width
 #endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
+    0x1b1c, // ap_landing_velocity_threshold
+#endif
+#if !(ENABLE_FLIGHT_PLAN && (!defined(USE_WING) || ENABLE_TAILSITTER))
     0x4581, // ap_landing_descent_rate
 #endif
 #if !(ENABLE_FLIGHT_PLAN || defined(USE_WING))
@@ -2172,9 +2190,6 @@
 #endif
 #if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
     0xf765, // ap_landing_spiral_rate
-#endif
-#if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
-    0x1b1c, // ap_landing_velocity_threshold
 #endif
 #if !(ENABLE_FLIGHT_PLAN && !defined(USE_WING))
     0x9a0d, // ap_landing_throttle_threshold
