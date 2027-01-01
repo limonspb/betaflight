@@ -127,6 +127,18 @@ TEST_F(RcControlsModesTest, isRangeActiveOpenEndedBeyondChannelRange)
     EXPECT_TRUE(isRangeActive(AUX1 - NON_AUX_CHANNEL_COUNT, &range));
 }
 
+TEST_F(RcControlsModesTest, SavedHoverModeIsInactiveWithoutTailsitter)
+{
+    modeActivationCondition_t *mac = modeActivationConditionsMutable(0);
+    mac->modeId = BOXTAILSITTERHOVER;
+    mac->auxChannelIndex = 0;
+    mac->range = {32, 48};
+    rcData[AUX1] = rcUsToNorm(1900);
+    analyzeModeActivationConditions();
+    updateActivatedModes();
+    EXPECT_FALSE(IS_RC_MODE_ACTIVE(BOXTAILSITTERHOVER));
+}
+
 TEST_F(RcControlsModesTest, updateActivatedModesUsingValidAuxConfigurationAndRXValues)
 {
     // given
