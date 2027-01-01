@@ -385,6 +385,9 @@
 #if !defined(USE_PROFILE_NAMES)
     0xae61, // rateprofile_name
 #endif
+#if !(defined(USE_ACC) && defined(USE_IMU_CALC))
+    0x5efa, // imu_acc_correction_limit
+#endif
 #if !defined(USE_MAG)
     0xd864, // mag_declination
 #endif

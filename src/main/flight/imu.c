@@ -101,6 +101,7 @@ matrix33_t rMat;
 static vector2_t north_ef;
 
 #if defined(USE_ACC)
+static vector3_t apparentVelocity; // NWU, m/s
 STATIC_UNIT_TESTED bool attitudeIsEstablished = false;
 #endif // USE_ACC
 
@@ -129,6 +130,7 @@ PG_RESET_TEMPLATE(imuConfig_t, imuConfig,
     .small_angle = DEFAULT_SMALL_ANGLE,
     .imu_process_denom = 2,
     .mag_declination = 0,
+    .imu_acc_correction_limit = false,
 );
 
 static void imuQuaternionComputeProducts(quaternion_t *quat, quaternionProducts *quatProd)
@@ -230,6 +232,37 @@ static float invSqrt(float x)
     return 1.0f / sqrtf(x);
 }
 
+#define ACC_ERROR_LIMIT            0.035f // sine of 2 degrees
+#define ACC_SPEED_THRESHOLD_MPS   12.0f
+#define ACC_SPEED_RAMP_MPS         6.0f
+#define ACC_SPEED_DECAY_S         20.0f
+#define ACC_MAX_CORRECTION_GAIN    4.0f
+
+// A short push looks like tilt. A persistent tilt error implies an ever larger
+// speed change, so progressively restore correction to let the estimate recover.
+static float imuAccCorrectionGain(float dt, const vector3_t *accDir)
+{
+    vector3_t acceleration;
+    matrixVectorMul(&acceleration, &rMat, accDir);
+    acceleration.v[NWU_U] -= 1.0f;
+    // The horizontal component of a unit vector is the sine of its angle to up.
+    const float error = sqrtf(sq(acceleration.v[NWU_N]) + sq(acceleration.v[NWU_W]));
+    vector3Scale(&acceleration, &acceleration, G_ACCELERATION * dt);
+    vector3Add(&apparentVelocity, &apparentVelocity, &acceleration);
+
+    const float speed = vector3Norm(&apparentVelocity);
+    const float maxSpeed = ACC_SPEED_THRESHOLD_MPS + ACC_SPEED_RAMP_MPS * ACC_MAX_CORRECTION_GAIN;
+    if (speed > maxSpeed) {
+        vector3Scale(&apparentVelocity, &apparentVelocity, maxSpeed / speed);
+    }
+
+    const float limit = ACC_ERROR_LIMIT + fmaxf(speed - ACC_SPEED_THRESHOLD_MPS, 0.0f) / ACC_SPEED_RAMP_MPS;
+    if (limit >= 1.0f) {
+        return fminf(limit, ACC_MAX_CORRECTION_GAIN);
+    }
+    return error > limit ? limit / error : 1.0f;
+}
+
 // g[xyz] - gyro reading, in rad/s
 // useAcc, a[xyz] - accelerometer reading, direction only, normalized internally
 // headingErrMag - heading error (in earth frame) derived from magnetometter, rad/s around Z axis (* dcmKpGain)
@@ -255,6 +288,14 @@ STATIC_UNIT_TESTED void imuMahonyAHRSupdate(float dt,
     ey += rMat.m[NWU_U][Y] * (headingErrCog + headingErrMag);
     ez += rMat.m[NWU_U][Z] * (headingErrCog + headingErrMag);
 
+    const bool limitAcc = imuConfig()->imu_acc_correction_limit && ARMING_FLAG(ARMED);
+    if (limitAcc) {
+        // Decay even when the accelerometer sample is rejected.
+        vector3Scale(&apparentVelocity, &apparentVelocity, fmaxf(0.0f, 1.0f - dt / ACC_SPEED_DECAY_S));
+    } else {
+        apparentVelocity = (vector3_t){0};
+    }
+
     // Use measured acceleration vector
     float recipAccNorm = sq(ax) + sq(ay) + sq(az);
     if (useAcc && recipAccNorm > 0.01f) {
@@ -264,6 +305,14 @@ STATIC_UNIT_TESTED void imuMahonyAHRSupdate(float dt,
         ax *= recipAccNorm;
         ay *= recipAccNorm;
         az *= recipAccNorm;
+
+        if (limitAcc) {
+            const vector3_t accDir = {{ ax, ay, az }};
+            const float gain = imuAccCorrectionGain(dt, &accDir);
+            ax *= gain;
+            ay *= gain;
+            az *= gain;
+        }
 
         // Error is sum of cross product between estimated direction and measured direction of gravity.
         // The earth-Up row (NWU_U) is the estimated gravity/up direction in the body frame.
@@ -725,6 +774,8 @@ STATIC_UNIT_TESTED void imuComputeQuaternionFromRPY(int16_t initialRoll, int16_t
     q.y = cosRoll * sinPitch * cosYaw + sinRoll * cosPitch * sinYaw;
     q.z = cosRoll * cosPitch * sinYaw - sinRoll * sinPitch * cosYaw;
 
+    // A new GPS heading changes the reference frame of the accumulated acceleration.
+    vector3Zero(&apparentVelocity);
     imuComputeRotationMatrix();
 
     attitudeIsEstablished = true;

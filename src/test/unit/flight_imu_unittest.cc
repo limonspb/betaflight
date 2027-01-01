@@ -441,6 +441,156 @@ INSTANTIATE_TEST_SUITE_P(
       0, 45, -45, 90, 180, 270, 720+45
       ));
 
+class AccErrorTest : public ::testing::Test {
+protected:
+    static constexpr float dt = 0.002f;
+
+    const imuConfig_t savedConfig = *imuConfig();
+    const uint8_t savedFlags = armingFlags;
+    const quaternion_t savedAttitude = q;
+    const bool savedEstablished = attitudeIsEstablished;
+
+    void SetUp() override
+    {
+        imuConfigMutable()->imu_dcm_kp = 2500;
+        imuConfigMutable()->imu_dcm_ki = 0;
+        imuConfigMutable()->imu_acc_correction_limit = true;
+        imuConfigure(450, 0);
+        armingFlags = 0;
+        believe(0.0f);
+        run(dt, 0.0f);
+        armingFlags = ARMED;
+    }
+
+    void TearDown() override
+    {
+        *imuConfigMutable() = savedConfig;
+        imuConfigure(450, 0);
+        armingFlags = savedFlags;
+        q = savedAttitude;
+        imuComputeRotationMatrix();
+        attitudeIsEstablished = savedEstablished;
+    }
+
+    void believe(float pitchDeg)
+    {
+        quaternion_from_axis_angle(&q, DEGREES_TO_RADIANS(pitchDeg), 0, 1, 0);
+        imuComputeRotationMatrix();
+    }
+
+    float errorDeg(void)
+    {
+        return RADIANS_TO_DEGREES(acosf(constrainf(rMat.m[2][2], -1.0f, 1.0f)));
+    }
+
+    // a level craft pushed forward at pushG, its gyro drifting; the largest error on the way
+    float run(float seconds, float pushG, float driftDps = 0.0f)
+    {
+        float worst = 0.0f;
+        for (float t = 0.0f; t < seconds; t += dt) {
+            imuMahonyAHRSupdate(dt, 0.0f, DEGREES_TO_RADIANS(driftDps), 0.0f, true, pushG, 0.0f, 1.0f, 0.0f, 0.0f, 0.25f);
+            worst = fmaxf(worst, errorDeg());
+        }
+        return worst;
+    }
+
+    // seconds until the error has come under 3 degrees
+    float recover(float fromDeg)
+    {
+        armingFlags = 0;
+        run(dt, 0.0f);
+        armingFlags = ARMED;
+        believe(fromDeg);
+        float t = 0.0f;
+        while (errorDeg() > 3.0f && t < 100.0f) {
+            run(dt, 0.0f);
+            t += dt;
+        }
+        return t;
+    }
+};
+
+TEST_F(AccErrorTest, APushDoesNotTurnTheAttitudeFar)
+{
+    // A level craft gaining about 10 m/s looks tilted by 14 degrees.
+    EXPECT_LT(run(4.0f, 0.25f), 2.1f);
+    EXPECT_LT(run(4.0f, -0.25f), 2.1f);
+    EXPECT_LT(errorDeg(), 0.3f);
+}
+
+TEST_F(AccErrorTest, ALongPushTurnsItNoFurtherThanItLooks)
+{
+    EXPECT_LT(run(40.0f, 0.15f), 8.6f);
+}
+
+TEST_F(AccErrorTest, AWrongAttitudeComesBack)
+{
+    EXPECT_LT(recover(15.0f), 15.0f);
+    EXPECT_LT(recover(45.0f), 12.0f);
+    EXPECT_LT(recover(90.0f), 12.0f);
+    EXPECT_LT(recover(170.0f), 12.0f);
+    EXPECT_LT(recover(-170.0f), 12.0f);
+}
+
+TEST_F(AccErrorTest, GyroDriftIsHeld)
+{
+    // up to half a degree a second as ever
+    EXPECT_LT(run(60.0f, 0.0f, 0.45f), 2.0f);
+    // more than that first has to open the limit, and then settles
+    EXPECT_LT(run(60.0f, 0.0f, 1.0f), 10.5f);
+    EXPECT_LT(run(60.0f, 0.0f, 1.0f), 4.5f);
+    EXPECT_LT(run(60.0f, 0.0f, 2.0f), 8.5f);
+    EXPECT_LT(errorDeg(), 6.5f);
+}
+
+TEST_F(AccErrorTest, DisarmedTheWholeErrorIsCorrected)
+{
+    armingFlags = 0;
+    believe(40.0f);
+    const float before = errorDeg();
+    run(0.5f, 0.0f);
+    // 0.25/s of sin(40 deg)
+    EXPECT_NEAR(before - RADIANS_TO_DEGREES(0.5f * 0.25f * sinf(DEGREES_TO_RADIANS(38.0f))), errorDeg(), 0.2f);
+}
+
+TEST_F(AccErrorTest, DisarmingForgetsThePush)
+{
+    run(4.0f, 0.4f);
+    armingFlags = 0;
+    run(dt, 0.0f);
+    believe(0.0f);
+    armingFlags = ARMED;
+    EXPECT_LT(run(4.0f, 0.25f), 2.1f);
+}
+
+TEST_F(AccErrorTest, OffMatchesUnrestrictedCorrectionAndForgetsThePush)
+{
+    armingFlags = 0;
+    EXPECT_GT(run(4.0f, 0.25f), 8.0f);
+    const quaternion_t unrestricted = q;
+
+    armingFlags = ARMED;
+    run(4.0f, 0.4f);
+    imuConfigMutable()->imu_acc_correction_limit = false;
+    believe(0.0f);
+    run(4.0f, 0.25f);
+    EXPECT_EQ(unrestricted.w, q.w);
+    EXPECT_EQ(unrestricted.x, q.x);
+    EXPECT_EQ(unrestricted.y, q.y);
+    EXPECT_EQ(unrestricted.z, q.z);
+
+    imuConfigMutable()->imu_acc_correction_limit = true;
+    believe(0.0f);
+    EXPECT_LT(run(4.0f, 0.25f), 2.1f);
+}
+
+TEST_F(AccErrorTest, GpsHeadingResetStartsWithNoApparentSpeed)
+{
+    run(4.0f, 0.4f);
+    imuComputeQuaternionFromRPY(0, 0, 900);
+    EXPECT_LT(run(4.0f, 0.25f), 2.1f);
+}
+
 // A steady coordinated level turn in the body frame (X forward, Y left, Z up).
 // Positive bank is right wing down, which turns the aircraft clockwise seen
 // from above, i.e. negative about earth up.

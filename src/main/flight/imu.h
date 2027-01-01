@@ -67,6 +67,7 @@ typedef struct imuConfig_s {
     uint8_t small_angle;
     uint8_t imu_process_denom;
     int16_t mag_declination;      // Magnetic declination in degrees * 10
+    uint8_t imu_acc_correction_limit;
 } imuConfig_t;
 
 PG_DECLARE(imuConfig_t, imuConfig);
