@@ -56,6 +56,7 @@ static bool testFlightPlanActive;
 static flightPlanNavState_e testFlightPlanState;
 static bool testRescueActive;
 static bool testRescueStages;
+static bool testRescueStaged;
 static int rescueStagings;
 static bool testAwaitingThrow;
 static bool testAltHoldActive;
@@ -80,6 +81,7 @@ protected:
         testFlightPlanState = FP_NAV_TARGETING;
         testRescueActive = false;
         testRescueStages = true;
+        testRescueStaged = false;
         rescueStagings = 0;
         testAwaitingThrow = false;
         testAltHoldActive = false;
@@ -127,6 +129,26 @@ protected:
         ASSERT_TRUE(failsafeIsActive());
     }
 };
+
+TEST_F(FlightFailsafeWingTest, NeutralLinkCannotExtendBlockedRescue)
+{
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_GPS_RESCUE;
+    loseRx(THROTTLE_HIGH);
+    ASSERT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+    sysTickUptime += 900;
+    failsafeOnValidDataReceived();
+    ASSERT_TRUE(failsafeIsReceivingRxData());
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_AUTOPILOT, failsafePhase());
+
+    sysTickUptime += 100;
+    failsafeOnValidDataReceived();
+    failsafeUpdateState();
+    EXPECT_EQ(FAILSAFE_IDLE, failsafePhase());
+    EXPECT_FALSE(failsafeIsActive());
+    EXPECT_FALSE(testRescueStaged);
+    EXPECT_EQ(0, disarmCalls);
+}
 
 TEST_F(FlightFailsafeWingTest, AltitudeHoldFliesItsOwnThrottleSoALowStickIsNoReasonToDisarm)
 {
@@ -286,7 +308,14 @@ bool flightPlanNavIsRescuePlanActive(void) { return testRescueActive; }
 bool flightPlanNavStageRescuePlan(void)
 {
     rescueStagings++;
+    testRescueStaged = testRescueStages;
     return testRescueStages;
+}
+
+bool flightPlanNavIsRescueStaged(void) { return testRescueStaged; }
+void flightPlanNavCancelStagedRescue(void)
+{
+    testRescueStaged = false;
 }
 void beeperConfirmationBeeps(uint8_t) {}
 bool crashRecoveryModeActive(void) { return false; }

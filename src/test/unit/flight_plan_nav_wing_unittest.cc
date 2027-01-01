@@ -1172,6 +1172,24 @@ TEST_F(FlightPlanNavWingTest, ARescueLandsOnTheArmingPointsGround)
     EXPECT_FLOAT_EQ(-1.5f, g_landingSite.touchdownEnuM.v[ENU_U]);
 }
 
+TEST_F(FlightPlanNavWingTest, CancellingStagedRescuePreservesStoredMission)
+{
+    stateFlags = GPS_FIX | GPS_FIX_HOME;
+    craftAt(0.0f, 400.0f, 20.0f);
+    addWaypoint(0.0f, 800.0f, WAYPOINT_TYPE_FLYOVER);
+    ASSERT_TRUE(flightPlanNavStageRescuePlan());
+    EXPECT_TRUE(flightPlanNavIsRescueStaged());
+    flightPlanNavCancelStagedRescue();
+    EXPECT_FALSE(flightPlanNavIsRescueStaged());
+    flightPlanNavEngage();
+    EXPECT_TRUE(flightPlanNavIsActive());
+    EXPECT_FALSE(flightPlanNavIsRescuePlanActive());
+    ASSERT_TRUE(flightPlanNavStageRescuePlan());
+    EXPECT_FALSE(flightPlanNavIsRescueStaged());
+    flightPlanNavCancelStagedRescue();
+    EXPECT_TRUE(flightPlanNavIsRescuePlanActive());
+}
+
 TEST_F(FlightPlanNavWingTest, ARescueNeedsNoHeading)
 {
     stateFlags = GPS_FIX | GPS_FIX_HOME;

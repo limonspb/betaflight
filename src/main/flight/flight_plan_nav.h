@@ -156,6 +156,9 @@ void flightPlanNavResetFlight(void);
 void flightPlanNavMissionChanged(void);
 
 #if ENABLE_RESCUE_PLAN
+bool flightPlanNavIsRescueStaged(void);
+void flightPlanNavCancelStagedRescue(void);
+
 // Synthesise a failsafe rescue mission (brake and climb, fly home, land; or
 // brake and land where the craft stops, when that is near home) from the
 // current position and home, staged for the next flightPlanNavEngage() to
