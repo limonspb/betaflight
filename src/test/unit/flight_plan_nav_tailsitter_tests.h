@@ -95,6 +95,9 @@ protected:
         tailsitterConfigMutable()->vtolTransitionDistanceM = 0;
         tailsitterConfigMutable()->gpsRescueVtolLand = true;
         g_headingValid = true;
+        autopilotConfigMutable()->navCornerDeltaV = 440;
+        autopilotConfigMutable()->navCornerSpeed = 220;
+        autopilotConfigMutable()->navDecel = 250;
         g_estimate.isValidZ = g_estimate.isValidXY = true;
         g_fixedWing = true;
         g_hover = g_contact = g_navFailed = false;
@@ -176,7 +179,7 @@ TEST_F(FlightPlanNavTailsitterTest, VerticalTakeoffCruiseLegHoverHoldAndVertical
     ASSERT_EQ(4, flightPlanNavGetCurrentIndex());
     expectTail(true, 112, 205, 12);
     craftAt(112, 205, 12);
-    runTicks(8);
+    tick();
     ASSERT_EQ(FP_NAV_HOLDING, flightPlanNavGetState());
     runTicks(9);
     ASSERT_EQ(4, flightPlanNavGetCurrentIndex());
@@ -405,8 +408,11 @@ TEST_F(FlightPlanNavTailsitterTest, DistantRescueClimbsInHoverFliesHomeInCruiseA
     startRescue();
     expectTail(true, 0, 460, 50);
     EXPECT_FLOAT_EQ(5, g_nav.vertRateMps);
+    EXPECT_FLOAT_EQ(.5f, g_nav.completionSpeedMps);
+    EXPECT_FLOAT_EQ(3, g_nav.settleTimeoutS);
+    EXPECT_TRUE(g_nav.altitudeRequired);
     craftAt(0, 460, 50);
-    runTicks(8);
+    tick();
     ASSERT_EQ(1, flightPlanNavGetCurrentIndex());
     ASSERT_TRUE(tailsitterPlanFacingHome());
     EXPECT_FALSE(tailsitterPlanTransition());
@@ -787,7 +793,7 @@ TEST_F(FlightPlanNavTailsitterTest, TransitionResumesWithoutRestoringAWingTarget
     EXPECT_FALSE(positionNavHasActiveTarget());
 }
 
-TEST_F(FlightPlanNavTailsitterTest, OrdinaryVerticalTakeoffStaysUprightAcrossFlyoverAndDelaysDwellUntilStopped)
+TEST_F(FlightPlanNavTailsitterTest, OrdinaryVerticalTakeoffAndTimedFlyoverAdvanceOnArrival)
 {
     g_hover = true;
     autopilotConfigMutable()->maxVelocity = 500;
@@ -799,8 +805,12 @@ TEST_F(FlightPlanNavTailsitterTest, OrdinaryVerticalTakeoffStaysUprightAcrossFly
     addWaypoint(80, 0, WAYPOINT_TYPE_LAND, 0, WAYPOINT_PATTERN_NONE, WAYPOINT_YAW_DEFAULT, 0);
     flightPlanNavEngage();
     expectTail(true, 0, 0, 40);
+    EXPECT_TRUE(g_nav.altitudeRequired);
+    EXPECT_GT(g_nav.completionSpeedMps, 5);
     craftAt(0, 0, 40);
-    runTicks(8);
+    g_estimate.velocity.z = 100;
+    tick();
+    g_estimate.velocity.z = 0;
     hoverTarget_t goal{};
     ASSERT_TRUE(tailsitterPlanTarget(&goal));
     EXPECT_FLOAT_EQ(5.0f, goal.velocityMps.x);
@@ -815,12 +825,11 @@ TEST_F(FlightPlanNavTailsitterTest, OrdinaryVerticalTakeoffStaysUprightAcrossFly
     EXPECT_FLOAT_EQ(0, vector2NormSq(&goal.velocityMps));
     EXPECT_FLOAT_EQ(2, g_nav.speedMps);
     expectTail(true, 80, 0, 40);
+    EXPECT_GT(g_nav.completionSpeedMps, 5);
     craftAt(80, 0, 40);
-    runTicks(12);
-    ASSERT_EQ(FP_NAV_TARGETING, flightPlanNavGetState());
-    setVelocity(0, 0);
-    runTicks(8);
+    tick();
     ASSERT_EQ(FP_NAV_HOLDING, flightPlanNavGetState());
+    setVelocity(0, 0);
     runTicks(10);
     expectTail(true, 80, 0, 40);
     runTicks(8);
@@ -828,10 +837,63 @@ TEST_F(FlightPlanNavTailsitterTest, OrdinaryVerticalTakeoffStaysUprightAcrossFly
     EXPECT_EQ(0, g_landingStarts);
 }
 
+TEST_F(FlightPlanNavTailsitterTest, HoverPassBrakesToCornerSpeedAtTheGateRegardlessOfHeight)
+{
+    g_hover = true;
+    auto &cfg = *autopilotConfigMutable();
+    cfg.maxVelocity = 500;
+    cfg.waypointArrivalRadius = 300;
+    craftAt(0, 0, 40);
+    addWaypoint(50, 0, WAYPOINT_TYPE_FLYBY);
+    addWaypoint(50, 50, WAYPOINT_TYPE_FLYOVER);
+    flightPlanNavEngage();
+    setVelocity(5, 0);
+    const auto checkSpeed = [&](float east, float altitude, float speed) {
+        flyTo(east, 0, altitude);
+        ASSERT_EQ(0, flightPlanNavGetCurrentIndex());
+        hoverTarget_t goal{};
+        ASSERT_TRUE(tailsitterPlanTarget(&goal));
+        EXPECT_NEAR(speed, goal.velocityMps.x, .02f);
+        EXPECT_NEAR(speed, positionNavGetActiveCommand()->velocityFfEfMps.x, .02f);
+    };
+    const float corner = 4.4f / sqrtf(2.0f);
+    const float gate = 50 - 1.5f * corner;
+    checkSpeed(20, 35, 5);
+    checkSpeed(gate - 4, 35, sqrtf(corner * corner + 2 * 2.5f * 1.5f));
+    cfg.navDecel = 125;
+    checkSpeed(gate - 4, 40, sqrtf(corner * corner + 2 * 1.25f * 1.5f));
+    checkSpeed(gate - .1f, 40, corner);
+    flyTo(gate + .1f, 0, 35);
+    EXPECT_EQ(1, flightPlanNavGetCurrentIndex());
+}
+
+TEST_F(FlightPlanNavTailsitterTest, StraightPassKeepsCruiseAndHairpinBrakesBeforeConfiguredRadius)
+{
+    g_hover = true;
+    auto &cfg = *autopilotConfigMutable();
+    cfg.maxVelocity = 500;
+    cfg.waypointArrivalRadius = 1000;
+    craftAt(0, 0, 40);
+    addWaypoint(50, 0, WAYPOINT_TYPE_FLYOVER);
+    addWaypoint(100, 0, WAYPOINT_TYPE_FLYBY);
+    addWaypoint(50, 0, WAYPOINT_TYPE_FLYOVER);
+    flightPlanNavEngage();
+    setVelocity(5, 0);
+    flyTo(39.9f, 0, 35);
+    EXPECT_NEAR(5, positionNavGetActiveCommand()->velocityFfEfMps.x, .01f);
+    flyTo(40.1f, 0, 35);
+    ASSERT_EQ(1, flightPlanNavGetCurrentIndex());
+    flyTo(89.9f, 0, 35);
+    EXPECT_NEAR(2.2f, positionNavGetActiveCommand()->velocityFfEfMps.x, .01f);
+    flyTo(90.1f, 0, 35);
+    EXPECT_EQ(2, flightPlanNavGetCurrentIndex());
+}
+
 TEST_F(FlightPlanNavTailsitterTest, FlybyTurnsBeforeTheGateAndDoesNotCutAcrossATransition)
 {
     g_hover = true;
     autopilotConfigMutable()->maxVelocity = 300;
+    autopilotConfigMutable()->waypointArrivalRadius = 300;
     craftAt(0, 0, 40);
     addWaypoint(40, 0, WAYPOINT_TYPE_FLYBY);
     addWaypoint(40, 40, WAYPOINT_TYPE_FLYBY);
@@ -844,7 +906,7 @@ TEST_F(FlightPlanNavTailsitterTest, FlybyTurnsBeforeTheGateAndDoesNotCutAcrossAT
     EXPECT_NEAR(10, flightPlanNavGetDistanceToWaypointM(), .1f);
     EXPECT_NEAR(900, flightPlanNavGetBearingToWaypointDeciDeg(), 1);
     EXPECT_EQ(3, flightPlanNavGetEtaSeconds());
-    flyTo(35, 0);
+    flyTo(36, 0, 38);  // 4 m short, inside the 4.5 m flyby gate.
     EXPECT_EQ(1, flightPlanNavGetCurrentIndex());
     hoverTarget_t goal{};
     ASSERT_TRUE(tailsitterPlanTarget(&goal));
@@ -889,7 +951,7 @@ TEST_F(FlightPlanNavTailsitterTest, MissingAltitudeAbortsTimedHold)
     addWaypoint(0, 0, WAYPOINT_TYPE_HOLD, 20);
     addWaypoint(0, 15, WAYPOINT_TYPE_HOLD);
     flightPlanNavEngage();
-    runTicks(23);
+    runTicks(19);
     ASSERT_EQ(FP_NAV_HOLDING, flightPlanNavGetState());
     g_estimate.isValidZ = false;
     tick();
@@ -1421,38 +1483,63 @@ TEST_F(FlightPlanNavTailsitterTest, DistantRescueBoundsDriftAndContinuesLocalDes
     EXPECT_EQ(1, g_disarmCalls);
 }
 
-TEST_F(FlightPlanNavTailsitterTest, TimedHoldPausesOffStationAndResumesAfterRecapture)
+TEST_F(FlightPlanNavTailsitterTest, TimedHoldCountsApproachAndDriftButPausesForPositionLoss)
 {
     g_hover = true;
     craftAt(0, 0, 40);
     addWaypoint(0, 15, WAYPOINT_TYPE_HOLD, 20);
     addWaypoint(0, 0, WAYPOINT_TYPE_HOLD);
     flightPlanNavEngage();
-
-    // Near the destination, still moving toward it for longer than the dwell.
-    setVelocity(0, 0.35f);
-    for (unsigned i = 0; i < 30; i++) {
-        flyTo(0, 13.6f + 0.035f * i);
-    }
-    EXPECT_EQ(0, flightPlanNavGetCurrentIndex());
-    EXPECT_EQ(FP_NAV_TARGETING, flightPlanNavGetState());
-    craftAt(0, 15, 40);
-    setVelocity(0, 0);
-    runTicks(8);
+    setVelocity(0, .35f);
+    flyTo(0, 13.6f);
     ASSERT_EQ(FP_NAV_HOLDING, flightPlanNavGetState());
-    runTicks(15);
-
-    // A gust takes the craft off station. Do not count the excursion.
-    craftAt(0, 17, 40);
-    runTicks(10);
+    g_estimate.isValidXY = g_validXY = false;
+    runTicks(25);
     EXPECT_EQ(0, flightPlanNavGetCurrentIndex());
-    craftAt(0, 15, 40);
-    runTicks(8);
-    runTicks(3);
+    g_estimate.isValidXY = g_validXY = true;
+    craftAt(0, 18, 40);
+    runTicks(19);
     EXPECT_EQ(0, flightPlanNavGetCurrentIndex());
-    runTicks(2);
+    expectTail(true, 0, 15, 40);
+    tick();
     EXPECT_EQ(1, flightPlanNavGetCurrentIndex());
-    expectTail(true, 0, 0, 40);
+}
+
+TEST_F(FlightPlanNavTailsitterTest, TakeoffDwellStartsOnArrivalWhileClimbing)
+{
+    g_hover = true;
+    craftAt(0, 0, 0);
+    addWaypoint(0, 0, WAYPOINT_TYPE_VTOL_TAKEOFF, 10, WAYPOINT_PATTERN_NONE, WAYPOINT_YAW_DEFAULT, 12);
+    addWaypoint(0, 30, WAYPOINT_TYPE_FLYOVER);
+    flightPlanNavEngage();
+    g_estimate.velocity.z = 100;
+    flyTo(0, 0, 12);
+    ASSERT_EQ(FP_NAV_HOLDING, flightPlanNavGetState());
+    runTicks(9);
+    EXPECT_EQ(0, flightPlanNavGetCurrentIndex());
+    tick();
+    EXPECT_EQ(1, flightPlanNavGetCurrentIndex());
+}
+
+TEST_F(FlightPlanNavTailsitterTest, HoverFlyoverUsesHorizontalGateAndBoundedOverrun)
+{
+    g_hover = true;
+    autopilotConfigMutable()->waypointArrivalRadius = 300;
+    craftAt(0, 0, 40);
+    addWaypoint(0, 20, WAYPOINT_TYPE_FLYOVER);
+    addWaypoint(0, 40, WAYPOINT_TYPE_FLYOVER);
+    addWaypoint(0, 60, WAYPOINT_TYPE_FLYOVER);
+    flightPlanNavEngage();
+    flyTo(0, 16, 37);
+    EXPECT_EQ(0, flightPlanNavGetCurrentIndex());
+    flyTo(0, 18, 37);
+    ASSERT_EQ(1, flightPlanNavGetCurrentIndex());
+    flyTo(9, 41, 37);
+    EXPECT_EQ(1, flightPlanNavGetCurrentIndex());
+    flyTo(6, 42, 37);
+    EXPECT_EQ(2, flightPlanNavGetCurrentIndex());
+    flyTo(0, 60, 37);
+    EXPECT_EQ(FP_NAV_TARGETING, flightPlanNavGetState());
 }
 
 TEST_F(FlightPlanNavTailsitterTest, ColdTakeoffRecoversAtClearanceWhileClimbingAndKeepsTheLaunchPoint)

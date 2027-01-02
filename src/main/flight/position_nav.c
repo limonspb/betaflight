@@ -77,6 +77,15 @@ void positionNavReset(void)
     withinAcceptanceAltitude = false;
 }
 
+void positionNavResetArrival(void)
+{
+    cmd.completed = false;
+    cmd.completionSignalled = false;
+    cmd.settleS = 0.0f;
+    withinAcceptanceRadius = false;
+    withinAcceptanceAltitude = false;
+}
+
 void positionNavSetTargetEf(
     const vector3_t *targetPosEfM,
     float cruiseSpeedMps,
@@ -90,8 +99,7 @@ void positionNavSetTargetEf(
     const bool handOver = cmd.active;
     cmd.active = true;
     cmd.sequence++;
-    cmd.completed = false;
-    cmd.completionSignalled = false;
+    positionNavResetArrival();
 
     cmd.targetPosEfM = *targetPosEfM;
     cmd.fixedTarget = true;
@@ -113,7 +121,6 @@ void positionNavSetTargetEf(
     cmd.acceptanceRadiusM = acceptanceRadiusM;
     cmd.completionSpeedMps = completionSpeedMps;
     cmd.settleTimeoutS = 0.0f;
-    cmd.settleS = 0.0f;
     cmd.maxAngleDeg = 0.0f;
     cmd.altitudeArrivalRequired = true;
 
@@ -131,8 +138,6 @@ void positionNavSetTargetEf(
     previousTargetVelMps.v[ENU_N] = currentTargetVelCmS.v[ENU_N] * 0.01f;
     previousTargetVelMps.v[ENU_U] = 0.0f;
     previousTargetVelValid = handOver;
-    withinAcceptanceRadius = false;
-    withinAcceptanceAltitude = false;
 }
 
 void positionNavMoveTargetEf(const vector3_t *targetPosEfM)

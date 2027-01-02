@@ -135,7 +135,6 @@
 #define FP_PASS_MAX_M            12.0f   // largest pass-through gate radius
 #define FP_CARROT_LEAD_MIN_M     6.0f    // the carrot steers onto the line toward a point at least this far ahead of it
 #define FP_GATE_RADIUS_SCALE     1.5f    // gate radius = corner speed (m/s) * this
-#define FP_OVERRUN_LAT_M         8.0f    // a fast gate miss still counts within this lateral corridor
 #define FP_CARROT_NO_ARRIVAL_M   -1.0f   // acceptance radius sentinel: positionNav never self-completes a carrot leg
 // The GPS-fed position estimate steps a metre or two on every fix. Shaping the
 // carrot's speed profile directly from it turns that noise into lean and
@@ -144,10 +143,6 @@
 // raw estimate so a crossing still counts, and the nose still starts swinging,
 // the moment they happen.
 #define FP_MEAS_FILTER_S         0.20f   // PT1 tau on the along-track position the trapezoid is keyed on
-// The craft answers a change in the carrot's velocity this much later: the along-track filter above
-// plus the position controller's own velocity lag. The corner brake starts this far ahead of the
-// profile so the craft, not just the carrot, crosses the gate at corner speed.
-#define FP_CARROT_BRAKE_LAG_S    0.50f
 
 // A leg that points the nose at its target does not translate until the nose is on the leg — the
 // legacy rescue's rotate-then-fly-home guarantee, which is why it never flew home tail first.
@@ -555,6 +550,40 @@ static float legCruiseCapMps(const waypoint_t *wp, const vector3_t *targetEnuM)
 }
 
 #if !defined(USE_WING) || ENABLE_TAILSITTER
+static float passRadiusM(void)
+{
+    return fminf(autopilotConfig()->waypointArrivalRadius * 0.01f, FP_PASS_MAX_M);
+}
+
+static float gateRadiusM(bool flyby, float radiusM, float speedMps)
+{
+    return flyby ? constrainf(speedMps * FP_GATE_RADIUS_SCALE, radiusM, FP_PASS_MAX_M) : radiusM;
+}
+
+// A turn at speed v needs a velocity change of 2*v*sin(turn/2).
+// Reject degenerate segments so a vertical action never becomes a pass.
+static bool passCorner(const vector2_t *start, const vector2_t *gate, const vector2_t *next, float *speedMps, bool *turns)
+{
+    vector2_t in, out;
+    vector2Sub(&in, gate, start);
+    vector2Sub(&out, next, gate);
+    const float inLen = vector2Norm(&in);
+    const float outLen = vector2Norm(&out);
+    if (inLen <= 1.0f || outLen <= 1.0f) {
+        return false;
+    }
+    const float cosTurn = vector2Dot(&in, &out) / (inLen * outLen);
+    const float shed = sqrtf(fmaxf(2.0f - 2.0f * cosTurn, 0.0f));
+    if (shed > 0.05f) {
+        *speedMps = constrainf(autopilotConfig()->navCornerDeltaV * 0.01f / shed,
+            autopilotConfig()->navCornerSpeed * 0.01f, *speedMps);
+        if (turns) {
+            *turns = true;
+        }
+    }
+    return true;
+}
+
 static float holdPatternRadiusM(void)
 {
     if (fp.isGuidedPlan && fp.guidedOrbitRadiusM != 0.0f) {
@@ -931,6 +960,27 @@ static float hoverSpeedLimitMps(void)
     return fmaxf(0.5f, autopilotConfig()->maxVelocity * 0.01f);
 }
 
+static float hoverGateRadiusM(const waypoint_t *wp, const vector3_t *targetM, float *cornerMps)
+{
+    // Only adjacent moving passes share a gate. Keep precise endpoints for
+    // modifiers, vertical actions, transitions, stations and the final leg.
+    const waypoint_t *nextWp = activePlanWaypoint(fp.currentIndex + 1);
+    vector3_t next;
+    if (fp.mod.altOverridePending || fp.mod.delayActive || wp->pattern != WAYPOINT_PATTERN_NONE
+        || !nextWp || nextWp->duration || nextWp->pattern != WAYPOINT_PATTERN_NONE
+        || (nextWp->type != WAYPOINT_TYPE_FLYOVER && nextWp->type != WAYPOINT_TYPE_FLYBY)
+        || !computeTargetEnuM(nextWp, &next)) {
+        return 0.0f;
+    }
+    const vector2_t here = positionEstimateHorizontalM(positionEstimatorGetEstimate());
+    const vector2_t gate = {{targetM->x, targetM->y}};
+    const vector2_t out = {{next.x, next.y}};
+    if (!passCorner(&here, &gate, &out, cornerMps, NULL)) {
+        return 0.0f;
+    }
+    return gateRadiusM(wp->type == WAYPOINT_TYPE_FLYBY, passRadiusM(), *cornerMps);
+}
+
 static void setHoverPath(const waypoint_t *wp, const vector3_t *targetM)
 {
     const float speedMps = fminf(legCruiseCapMps(wp, targetM), hoverSpeedLimitMps());
@@ -938,20 +988,19 @@ static void setHoverPath(const waypoint_t *wp, const vector3_t *targetM)
     const float radius = pass ? FP_CARROT_NO_ARRIVAL_M : holdPatternRadiusM();
     const float startM = commandedAltitudeM(positionEstimatorGetEstimate());
     fp.legApproachDecelMps2 = 0;
-    positionNavSetTargetEf(targetM, speedMps, radius, FP_RESCUE_STOP_STILL_MPS, true, NULL, NULL);
-    if (wp->type == WAYPOINT_TYPE_TAKEOFF || wp->type == WAYPOINT_TYPE_VTOL_TAKEOFF) {
-        positionNavSetAltitudeArrivalRequired(false);
+    const bool rescueStop = flightPlanNavIsRescuePlanActive() && isRescueStop() && wp->type == WAYPOINT_TYPE_HOLD;
+    const float completionMps = tailsitterPlanPointArrival() && !rescueStop ? FP_COMPLETION_ANY_MPS : FP_RESCUE_STOP_STILL_MPS;
+    positionNavSetTargetEf(targetM, speedMps, radius, completionMps, true, NULL, NULL);
+    if (rescueStop) {
+        positionNavSetSettleTimeout(FP_RESCUE_STOP_SETTLE_S);
     }
     positionNavSetAccelLimits(pointLegAccelMps2(), FP_APPROACH_DECEL_MPS2);
     positionNavSetVerticalProfile(legVertRateMps(wp), startM);
     positionNavSetSinkLimit(tailsitterConfig()->maxSinkRate * 0.1f);
-    const waypoint_t *nextWp = nextPositionalWaypoint(fp.currentIndex + 1);
-    vector3_t next;
-    if (wp->type == WAYPOINT_TYPE_FLYBY && nextWp && computeTargetEnuM(nextWp, &next)) {
-        const vector2_t outgoing = {{next.x, next.y}};
-        tailsitterPlanSetPath(speedMps, &outgoing);
-    } else {
-        tailsitterPlanSetPath(speedMps, NULL);
+    if (pass) {
+        float cornerMps = speedMps;
+        const float gateM = hoverGateRadiusM(wp, targetM, &cornerMps);
+        tailsitterPlanSetPath(speedMps, gateM, cornerMps);
     }
 }
 #endif
@@ -1135,7 +1184,7 @@ static bool dispatchWaypoint(void)
     const bool isStationKeeping = keepsStation(&effective);
     float arrivalRadiusM = isStationKeeping
         ? cfg->waypointHoldRadius * 0.01f
-        : fminf(cfg->waypointArrivalRadius * 0.01f, FP_PASS_MAX_M);
+        : passRadiusM();
 #if ENABLE_RESCUE_PLAN && !defined(USE_WING)
     // The rescue comes down as it closes the last stretch, rather than arriving overhead and then
     // sinking: the return leg hands over that far out and the landing leg is already inside its own
@@ -1606,8 +1655,6 @@ static void updateLegYaw(const positionEstimate3d_t *est)
 static void updateLegCarrot(float dtS, timeUs_t currentTimeUs, const positionEstimate3d_t *est)
 {
     const autopilotConfig_t *cfg = autopilotConfig();
-    const float cornerSpeedFloorMps = cfg->navCornerSpeed * 0.01f;
-    const float cornerDeltaVMps     = cfg->navCornerDeltaV * 0.01f;
     const float decelMps2           = cfg->navDecel * 0.01f;
     const float accelMps2           = cfg->navAccel * 0.01f;
     const float leadTimeS           = cfg->navCarrotLeadTime * 0.1f;
@@ -1636,37 +1683,15 @@ static void updateLegCarrot(float dtS, timeUs_t currentTimeUs, const positionEst
         }
     }
 
-    // Corner speed on a constant delta-v budget: the velocity change a corner
-    // demands is 2*v*sin(turn/2), so v = deltaV / (2 sin(turn/2)) sheds the same
-    // delta-v at every gate — a shallow bend at cruise runs no wider than a
-    // hairpin at the floor. The gate radius scales with it for the same reason.
-    float cornerSpeedMps = fp.legCruiseMps;
     bool turnsAtGate = false;
     const vector2_t inFrom = fp.legValid ? fp.legStartEnuM : craft;
+    float cornerSpeedMps = fp.legCruiseMps;
     if (haveNext) {
-        const vector2_t inVec  = { .x = wp.x - inFrom.x, .y = wp.y - inFrom.y };
-        const vector2_t outVec = { .x = next.x - wp.x,   .y = next.y - wp.y };
-        const float inLen  = vector2Norm(&inVec);
-        const float outLen = vector2Norm(&outVec);
-        if (inLen > 1.0f && outLen > 1.0f) {
-            const float cosTurn = (inVec.x * outVec.x + inVec.y * outVec.y) / (inLen * outLen);
-            const float shed = sqrtf(fmaxf(2.0f - 2.0f * cosTurn, 0.0f)); // = 2 sin(turn/2)
-            turnsAtGate = shed > 0.05f;
-            cornerSpeedMps = turnsAtGate
-                ? constrainf(cornerDeltaVMps / shed, cornerSpeedFloorMps, fp.legCruiseMps)
-                : fp.legCruiseMps;   // straight through
-        }
+        passCorner(&inFrom, &wp, &next, &cornerSpeedMps, &turnsAtGate);
     }
-    const float arriveRadiusM = fp.legArriveRadiusM;
-    // FLYBY cuts the corner: the gate scales up with the corner speed. FLYOVER
-    // keeps its fly-over-the-point meaning - the carrot tracking and corner-speed
-    // profile still apply, but the gate stays at the arrival radius so the craft
-    // passes tight over the point instead of carving the corner wide.
     const waypoint_t *thisWp = currentWaypoint();
-    const bool flyby = (thisWp == NULL) || (thisWp->type == WAYPOINT_TYPE_FLYBY);
-    const float arriveM = flyby
-        ? constrainf(cornerSpeedMps * FP_GATE_RADIUS_SCALE, arriveRadiusM, FP_PASS_MAX_M)
-        : arriveRadiusM;
+    const bool flyby = !thisWp || thisWp->type == WAYPOINT_TYPE_FLYBY;
+    const float arriveM = gateRadiusM(flyby, fp.legArriveRadiusM, cornerSpeedMps);
 
     // A point leg next picks up at no more than its braking speed from the gate: brake into that, or
     // it is left to shed the rest at the carrot acceleration, well past the point. The rescue's
@@ -1755,9 +1780,7 @@ static void updateLegCarrot(float dtS, timeUs_t currentTimeUs, const positionEst
     // by about lag * decel. Start the brake one lag-distance early and the craft —
     // not just the carrot — arrives at corner speed, riding the last stretch AT
     // corner speed instead of still braking through the gate.
-    const float brakeLagM = fp.carrotSpeedMps * FP_CARROT_BRAKE_LAG_S;
-    const float remainingBrakeM = fmaxf(remainingFiltM - brakeLagM, 0.0f);
-    float desiredMps = fminf(fp.legCruiseMps, sqrtf(sq(cornerSpeedMps) + 2.0f * decelMps2 * remainingBrakeM));
+    float desiredMps = flightPlanGateApproachMps(fp.legCruiseMps, cornerSpeedMps, remainingFiltM, fp.carrotSpeedMps, decelMps2);
 
     const float headingDeg = attitude.values.yaw * 0.1f;
     const float legBearingDeg = RADIANS_TO_DEGREES(atan2_approx(legDir.x, legDir.y));
@@ -2768,7 +2791,7 @@ static void updateWingPlan(timeUs_t currentTimeUs)
     } else if (fp.state == FP_NAV_HOLDING) {
 #if ENABLE_TAILSITTER
         if (tailsitterPlanHolding()) {
-            const bool station = !fp.patternActive && currentWaypoint()->duration > 0;
+            const bool station = !fp.patternActive && currentWaypoint()->duration > 0 && !tailsitterPlanPointArrival();
             if (station || !tailsitterPlanHeadingReady() || tailsitterPlanRecovering()) {
                 float remainingM;
                 const tailsitterPlanEvent_e event = tailsitterPlanUpdate(currentTimeUs, &remainingM);

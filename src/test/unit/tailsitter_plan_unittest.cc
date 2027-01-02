@@ -242,12 +242,25 @@ TEST_F(TailsitterPlanTest, TakeoffThenMoveAndHoldKeepTheHoverAnchor)
     expectTarget(true, 14, -6, 24);
     cruising = false;
     hovering = true;
+    positionNavSetTargetEf(&point, 5, 2, 1000, true, nullptr, nullptr);
+    setPosition(14, -6, 22);
+    positionNavUpdate(.1f, &estimate);
+    EXPECT_EQ(TS_PLAN_WAIT, tick());
+    headingValid = false;
     setPosition(14, -6, 24);
-    estimate.velocity.v[ENU_E] = 35;
-    expectWait(10);
-    estimate.velocity.v[ENU_E] = 0;
-    expectWait(7);
+    positionNavUpdate(.1f, &estimate);
+    ASSERT_TRUE(positionNavTargetReached());
+    EXPECT_EQ(TS_PLAN_WAIT, tick());
+    headingValid = true;
+    setPosition(18, -6, 22);
+    EXPECT_EQ(TS_PLAN_WAIT, tick());
+    EXPECT_FALSE(positionNavTargetReached());
+    setPosition(14, -6, 24);
+    estimate.velocity.z = 100;
+    positionNavUpdate(.1f, &estimate);
     EXPECT_EQ(TS_PLAN_REACHED, tick());
+    estimate.velocity.z = 0;
+    positionNavClearTarget();
 
     ASSERT_TRUE(dispatch(WAYPOINT_TYPE_HOLD, 35, 25, 30));
     expectTarget(true, 35, 25, 30);
@@ -378,7 +391,7 @@ TEST_F(TailsitterPlanTest, MissedFlyoverGateBrakesAndRecapturesThePoint)
     hovering = true;
     cruising = false;
     ASSERT_TRUE(dispatch(WAYPOINT_TYPE_FLYOVER, 30, -6, 20));
-    tailsitterPlanSetPath(5, nullptr);
+    tailsitterPlanSetPath(5, 0, 5);
     setPosition(31, -6, 12);
     EXPECT_EQ(TS_PLAN_WAIT, tick());
     ASSERT_TRUE(target());

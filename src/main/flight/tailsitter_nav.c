@@ -65,6 +65,9 @@ float tailsitterAutoThrottle(float throttle)
 void tailsitterPositionReset(void)
 {
     positionValid = false;
+    if (hoverWindTurnActive()) {
+        autopilotSetNavHeadingOverride(false, 0.0f);
+    }
     autopilotDisableYawControl();
 }
 
@@ -86,7 +89,6 @@ bool tailsitterPositionControl(timeUs_t now)
     return false;
 #else
     const positionEstimate3d_t *est = positionEstimatorGetEstimate();
-    static bool turned;
     const bool pilot = tailsitterPilotHold();
     vector2_t heading;
     const positionNavCommand_t *cmd = positionNavGetActiveCommand();
@@ -110,7 +112,6 @@ bool tailsitterPositionControl(timeUs_t now)
     if (!positionValid || pilotPosition != pilot || (uint32_t)cmpTimeUs(now, positionUs) >= TAILSITTER_NAV_TIMEOUT_US) {
         hoverResetPosition();
         pilotPosition = pilot;
-        turned = false;
         if (!pilot) {
             vector2_t bearing;
             if (tailsitterTakeLaunchBearing(now, &bearing)) {
@@ -120,9 +121,11 @@ bool tailsitterPositionControl(timeUs_t now)
             }
         }
     }
-    if (turned && (cmd->completed || commandSequence != activeSequence())) {
+    const bool landing = tailsitterLandingActive();
+    const bool canTurn = !pilot && FLIGHT_MODE(AUTOPILOT_MODE) && !tailsitterLandingIsEmergency()
+        && cmd->active && cmd->track == NAV_TRACK_POINT && cmd->fixedTarget && (!cmd->completed || landing);
+    if (hoverWindTurnActive() && (!canTurn || commandSequence != activeSequence())) {
         autopilotSetNavHeadingOverride(false, 0.0f);
-        turned = false;
     }
     const float deadband = posHoldConfig()->deadband * 0.01f;
     hoverSetSticksActive(pilot && (getRcDeflectionAbs(FD_ROLL) > deadband || getRcDeflectionAbs(FD_PITCH) > deadband));
@@ -131,16 +134,15 @@ bool tailsitterPositionControl(timeUs_t now)
     positionValid = hoverPositionControl() && floatIsFinite(hoverAngle[AI_ROLL])
         && floatIsFinite(hoverAngle[AI_PITCH]) && floatIsFinite(hoverYawRate());
     const float limit = MIN(tailsitterConfig()->hoverAngleDeg, autopilotConfig()->maxAngle);
-    if (positionValid && !turned && FLIGHT_MODE(AUTOPILOT_MODE) && fabsf(hoverAngle[AI_PITCH]) >= 0.95f * limit
-        && cmd->active && !cmd->completed && cmd->track == NAV_TRACK_POINT && cmd->fixedTarget && !tailsitterLandingActive()
-        && getAltitudeCmControl() > autopilotConfig()->landingAltitudeM * 100.0f) {
+    const float groundCm = landing ? tailsitterLandingGroundCm() : 0.0f;
+    if (positionValid && !hoverWindTurnActive() && canTurn && fabsf(hoverAngle[AI_PITCH]) >= 0.95f * limit
+        && getAltitudeCmControl() - groundCm > autopilotConfig()->landingAltitudeM * 100.0f) {
         const vector2_t velocity = {{ est->velocity.x, est->velocity.y }};
         const vector2_t error = {{ cmd->targetPosEfM.x * 100.0f - est->position.x, cmd->targetPosEfM.y * 100.0f - est->position.y }};
         if (vector2Dot(&error, &velocity) < 0 && vector2Norm(&error) > autopilotConfig()->waypointHoldRadius) {
             const float side = hoverAngle[AI_ROLL] < 0.0f ? -1.0f : 1.0f;
             const float bearing = RADIANS_TO_DEGREES(atan2_approx(error.x, error.y));
-            autopilotSetNavHeadingOverride(true, bearing - side * 90.0f);
-            turned = true;
+            hoverSetWindHeading(bearing - side * 90.0f);
         }
     }
     return positionValid;

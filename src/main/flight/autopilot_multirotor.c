@@ -214,7 +214,11 @@ static bool apYawActive = false;
 static float apYawAttenuator = 0.0f;
 static float apYawRateLimitDps = 0.0f;
 static bool apYawCourseValid = false;
-static bool apNavHeadingOverrideValid = false;   // mission pre-turn: nose commanded onto the next leg
+static enum {
+    NAV_HEADING_DEFAULT,
+    NAV_HEADING_OVERRIDE,
+    NAV_HEADING_WIND,
+} apNavHeadingSource;
 static float apNavHeadingOverrideDeg = 0.0f;
 static bool apYawHoldHeadingValid = false;       // position hold: heading captured on engagement
 static float apYawHoldHeadingDeg = 0.0f;
@@ -402,7 +406,7 @@ void hoverControlInit(void)
     abortNavRequested = false;
     headingRecovery = false;
     forceLevelPark = false;
-    apNavHeadingOverrideValid = false;
+    apNavHeadingSource = NAV_HEADING_DEFAULT;
     disableYawControl();
     setYawDisableReason(0);
     apYawRateLimitDps = 0.0f;
@@ -582,11 +586,22 @@ void autopilotForceLevelPark(bool request)
 
 void autopilotSetNavHeadingOverride(bool valid, float headingDeg)
 {
-    apNavHeadingOverrideValid = valid;
+    apNavHeadingSource = valid ? NAV_HEADING_OVERRIDE : NAV_HEADING_DEFAULT;
     apNavHeadingOverrideDeg = headingDeg;
 }
 
 #if ENABLE_TAILSITTER
+bool hoverWindTurnActive(void)
+{
+    return apNavHeadingSource == NAV_HEADING_WIND;
+}
+
+void hoverSetWindHeading(float headingDeg)
+{
+    apNavHeadingSource = NAV_HEADING_WIND;
+    apNavHeadingOverrideDeg = headingDeg;
+}
+
 vector2_t hoverPositionErrorCm(void)
 #else
 vector2_t autopilotGetPositionErrorCm(void)
@@ -673,7 +688,7 @@ void hoverResetPosition(void)
     headingRecovery = false;
     forceLevelPark = false;
     apStatusFlags = 0; // fresh engagement: clear any latched failure bits
-    apNavHeadingOverrideValid = false;
+    apNavHeadingSource = NAV_HEADING_DEFAULT;
     ap.sticksActive = false;
     ap.wasSticksActive = false;
     disableYawControl();
@@ -878,11 +893,14 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
 #if ENABLE_TAILSITTER
     const bool rescueYawActive = false;
     const bool holdYawActive = FLIGHT_MODE(AUTOPILOT_MODE) || (tailsitterPilotHold() && FLIGHT_MODE(POS_HOLD_MODE));
+    // Wind can push the aircraft off a landing point after the navigator has completed it.
+    const bool windLanding = hoverWindTurnActive() && tailsitterLandingActive();
+    const bool navYawActive = FLIGHT_MODE(AUTOPILOT_MODE) && (ap.navActive || windLanding);
 #else
     const bool rescueYawActive = FLIGHT_MODE(GPS_RESCUE_MODE);
     const bool holdYawActive = FLIGHT_MODE(POS_HOLD_MODE) || FLIGHT_MODE(MAG_MODE) || FLIGHT_MODE(AUTOPILOT_MODE);
-#endif
     const bool navYawActive = FLIGHT_MODE(AUTOPILOT_MODE) && ap.navActive;
+#endif
 
     if (!rescueYawActive && !holdYawActive) {
         disableYawControl();
@@ -911,11 +929,11 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
     } else if (FLIGHT_MODE(AUTOPILOT_MODE) && flightPlanNavRescueBearing(&desiredHeadingDeg)) {
         // A completed climb or an already dispatched wing line has no active hover point.
         // Discard any earlier launch or drift override. The rescue bearing is live only.
-        apNavHeadingOverrideValid = false;
+        apNavHeadingSource = NAV_HEADING_DEFAULT;
         haveDesiredHeading = true;
 #endif
     } else if (navYawActive) {
-        if (apNavHeadingOverrideValid) {
+        if (apNavHeadingSource != NAV_HEADING_DEFAULT) {
             desiredHeadingDeg = apNavHeadingOverrideDeg;
             haveDesiredHeading = true;
         } else {
@@ -940,7 +958,7 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
 #if ENABLE_TAILSITTER
         // Course and target bearings refer to the pilot's forward axis.
         // Launch and drift overrides already refer to the physical frame.
-        if (!apNavHeadingOverrideValid) {
+        if (apNavHeadingSource == NAV_HEADING_DEFAULT) {
             headingDeg = imuPilotAttitude().values.yaw * 0.1f;
         }
 #endif

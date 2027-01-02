@@ -48,7 +48,6 @@
 #define TS_ACQUIRE_MAX_SPEED_CMS      800.0f
 #define TS_PASS_RADIUS_M              1.5f
 #define TS_TURN_ACCEL_MPS2            1.5f
-#define TS_DWELL_MAX_SPEED_CMS        25.0f
 
 typedef enum {
     TS_LEG_WING,
@@ -71,8 +70,7 @@ static struct {
     bool rescue;
     bool wingDeparture;
     bool takeoff;
-    bool timedStation;
-    bool flyBy;
+    bool pointArrival;
     bool pattern;
     bool recovering;
     bool leaning;
@@ -80,9 +78,11 @@ static struct {
     timeUs_t recoveryStartUs;
     vector2_t targetM;
     vector2_t track;
-    vector2_t velocityMps;
+    vector2_t patternVelocityMps;
     float lengthM;
-    float turnLeadM;
+    float gateM;
+    float cruiseMps;
+    float cornerMps;
     float altitudeM;
     float groundM;
     float rateMps;
@@ -112,7 +112,6 @@ void tailsitterPlanFinish(void)
     if (plan.leg == TS_LEG_HOVER || plan.leg == TS_LEG_PASS) {
         plan.leg = TS_LEG_HOVER;
         plan.pattern = false;
-        vector2Zero(&plan.velocityMps);
     } else if (tailsitterInHover()) {
         tailsitterPlanAbortHover();
     } else {
@@ -166,6 +165,9 @@ bool tailsitterPlanHeadingReady(void)
 void tailsitterPlanPositionLost(timeUs_t now)
 {
     plan.settleUs = 0;
+    if (plan.pointArrival) {
+        positionNavResetArrival();
+    }
     stopRecovery();
     if (!positionEstimatorGetEstimate()->isValidZ) {
         tailsitterLandingPositionLost(now);
@@ -338,9 +340,9 @@ bool tailsitterPlanDispatch(const waypoint_t *wp, vector3_t *targetM, tailsitter
         plan.leg = TS_LEG_CAPTURE;
     } else if (hovering) {
         plan.hover = true;
-        plan.timedStation = wp->duration && !plan.takeoff && wp->pattern == WAYPOINT_PATTERN_NONE;
-        plan.flyBy = wp->type == WAYPOINT_TYPE_FLYBY;
-        if (!wp->duration && (wp->type == WAYPOINT_TYPE_FLYOVER || plan.flyBy)) {
+        plan.pointArrival = plan.takeoff || (wp->duration && wp->pattern == WAYPOINT_PATTERN_NONE)
+            || (wp->type == WAYPOINT_TYPE_HOLD && flightPlanNavIsRescuePlanActive());
+        if (!wp->duration && (wp->type == WAYPOINT_TYPE_FLYOVER || wp->type == WAYPOINT_TYPE_FLYBY)) {
             plan.leg = TS_LEG_PASS;
             vector2Sub(&plan.track, &plan.targetM, &here);
             plan.lengthM = vector2Norm(&plan.track);
@@ -362,33 +364,24 @@ static void updateMovingTarget(void)
     }
 }
 
-void tailsitterPlanSetPath(float speedMps, const vector2_t *nextM)
+bool tailsitterPlanPointArrival(void)
 {
-    if (plan.leg != TS_LEG_PASS) {
-        return;
-    }
-    // Keep a nonzero velocity along the leg. Position control removes cross-track error.
-    const float speed = fmaxf(speedMps, 0.1f);
-    plan.turnLeadM = 0.0f;
-    vector2Scale(&plan.velocityMps, &plan.track, speed);
+    return plan.pointArrival;
+}
+
+void tailsitterPlanSetPath(float speedMps, float gateM, float cornerMps)
+{
+    plan.gateM = gateM;
+    plan.cruiseMps = fmaxf(speedMps, 0.1f);
+    plan.cornerMps = cornerMps;
     updateMovingTarget();
-    if (plan.flyBy && nextM) {
-        vector2_t outgoing;
-        vector2Sub(&outgoing, nextM, &plan.targetM);
-        const float lengthM = vector2Norm(&outgoing);
-        if (lengthM > TS_PASS_RADIUS_M) {
-            const float cosine = constrainf(vector2Dot(&plan.track, &outgoing) / lengthM, -1.0f, 1.0f);
-            const float radiusM = sq(speed) / TS_TURN_ACCEL_MPS2;
-            plan.turnLeadM = fminf(fminf(lengthM, plan.lengthM) * 0.5f, radiusM * sqrtf((1.0f - cosine) / fmaxf(0.25f, 1.0f + cosine)));
-        }
-    }
 }
 
 void tailsitterPlanPattern(vector2_t targetM, vector2_t velocityMps)
 {
     plan.pattern = true;
     plan.targetM = targetM;
-    plan.velocityMps = velocityMps;
+    plan.patternVelocityMps = velocityMps;
     updateMovingTarget();
 }
 
@@ -397,28 +390,31 @@ bool tailsitterPlanPassing(void)
     return plan.leg == TS_LEG_PASS;
 }
 
-static float distanceToGate(const vector2_t *here)
+static void passTarget(hoverTarget_t *target)
 {
-    vector2_t toGate;
-    vector2Sub(&toGate, &plan.targetM, here);
-    return vector2Dot(&plan.track, &toGate);
-}
-
-static void planVelocity(vector2_t *velocityMps)
-{
-    *velocityMps = plan.velocityMps;
-    if (tailsitterPlanPassing()) {
-        const vector2_t here = positionEstimateHorizontalM(positionEstimatorGetEstimate());
-        const float along = distanceToGate(&here);
-        // A missed gate (crosswind or height error) must be recaptured. Do
-        // not keep propelling the aircraft down the extension of the line.
-        if (along < 0.0f) {
-            vector2Zero(velocityMps);
-        } else if (fabsf(plan.altitudeM - getAltitudeCmControl() * 0.01f) >= 1.0f) {
-            const float limit = sqrtf(2.0f * TS_TURN_ACCEL_MPS2 * along);
-            vector2Scale(velocityMps, &plan.track, fminf(vector2Norm(&plan.velocityMps), limit));
-        }
+    const vector2_t here = positionEstimateHorizontalM(positionEstimatorGetEstimate());
+    vector2_t delta;
+    vector2Sub(&delta, &plan.targetM, &here);
+    const float along = vector2Dot(&plan.track, &delta);
+    // Once past a missed gate, recapture the point without driving farther along the line.
+    if (along < 0.0f) {
+        return;
     }
+    vector2_t offset;
+    vector2Scale(&offset, &plan.track, along);
+    vector2Sub(&target->positionM, &plan.targetM, &offset);
+    if (plan.recovering) {
+        return;
+    }
+    float speedMps = plan.cruiseMps;
+    if (plan.gateM > 0.0f) {
+        // The hover reference follows the leg projection at cruise until braking starts.
+        speedMps = flightPlanGateApproachMps(plan.cruiseMps, plan.cornerMps, along - plan.gateM,
+            plan.cruiseMps, autopilotConfig()->navDecel * 0.01f);
+    } else if (fabsf(plan.altitudeM - getAltitudeCmControl() * 0.01f) >= 1.0f) {
+        speedMps = fminf(speedMps, sqrtf(2.0f * TS_TURN_ACCEL_MPS2 * along));
+    }
+    vector2Scale(&target->velocityMps, &plan.track, speedMps);
 }
 
 bool tailsitterPlanTarget(hoverTarget_t *target)
@@ -442,13 +438,9 @@ bool tailsitterPlanTarget(hoverTarget_t *target)
         const float height = getAltitudeCmControl() * 0.01f;
         target->altitudeM = plan.hover ? height : fmaxf(height, plan.altitudeM);
     } else if (tailsitterPlanPassing()) {
-        const vector2_t here = positionEstimateHorizontalM(positionEstimatorGetEstimate());
-        vector2_t along;
-        vector2Scale(&along, &plan.track, fmaxf(distanceToGate(&here), 0.0f));
-        vector2Sub(&target->positionM, &plan.targetM, &along);
-    }
-    if ((tailsitterPlanPassing() || plan.pattern) && !plan.recovering) {
-        planVelocity(&target->velocityMps);
+        passTarget(target);
+    } else if (plan.pattern && !plan.recovering) {
+        target->velocityMps = plan.patternVelocityMps;
     }
     if (plan.wingDeparture && plan.leg == TS_LEG_CLIMB_OUT) {
         target->rateLimitMps = gpsRescueConfig()->ascendRate * 0.01f;
@@ -574,6 +566,10 @@ tailsitterPlanEvent_e tailsitterPlanUpdate(timeUs_t now, float *remainingM)
     }
     if (plan.recovering) {
         stopRecovery();
+        // The point may have completed while flying blind.
+        if (plan.pointArrival) {
+            positionNavResetArrival();
+        }
         // Rescue can leave from here. A mission takeoff keeps the launch point.
         if (climb && plan.rescue) {
             plan.targetM = here;
@@ -588,8 +584,12 @@ tailsitterPlanEvent_e tailsitterPlanUpdate(timeUs_t now, float *remainingM)
         updateMovingTarget();
         const float along = vector2Dot(&delta, &plan.track);
         const float cross = fabsf(vector2Cross(&delta, &plan.track));
+        if (plan.gateM > 0.0f) {
+            const bool overran = plan.lengthM > 1.0f && along < 0.0f && cross < FP_OVERRUN_LAT_M;
+            return (distance < plan.gateM || overran) ? TS_PLAN_REACHED : TS_PLAN_WAIT;
+        }
         const bool reached = distance <= TS_PASS_RADIUS_M
-            || (plan.lengthM > 0.0f && along >= -TS_PASS_RADIUS_M && along <= plan.turnLeadM && cross <= TS_PASS_RADIUS_M);
+            || (plan.lengthM > 0.0f && along >= -TS_PASS_RADIUS_M && along <= 0.0f && cross <= TS_PASS_RADIUS_M);
         if (reached && heightError < 1.0f) {
             return TS_PLAN_REACHED;
         }
@@ -607,21 +607,17 @@ tailsitterPlanEvent_e tailsitterPlanUpdate(timeUs_t now, float *remainingM)
         return TS_PLAN_WAIT;
     }
 
-    // A slow approach can spend the entire requested dwell inside the
-    // arrival radius. Count station time only once the motion has died away.
+    if (plan.pointArrival) {
+        return est->isValidXY && positionNavTargetReached() ? TS_PLAN_REACHED : TS_PLAN_WAIT;
+    }
+
     if (plan.selected && plan.leg != TS_LEG_CLIMB_OUT && positionNavHasActiveTarget() && !positionNavTargetReached()) {
         plan.settleUs = 0;
         return TS_PLAN_WAIT;
     }
-    const bool capturing = plan.timedStation && !plan.settleUs;
     const float radiusM = autopilotConfig()->waypointHoldRadius * 0.01f;
-    // A vertical takeoff must finish braking the acquisition maneuver
-    // before leaving the launch column. Do not constrain a transition.
-    const bool station = capturing || (plan.takeoff && !plan.rescue);
-    const float speedCmS = station ? TS_DWELL_MAX_SPEED_CMS : 100.0f;
     const bool settled = est->isValidXY && distance < radiusM && heightError < 1.0f
-        && positionEstimateGroundspeedCmS(est) < speedCmS
-        && fabsf(getAltitudeDerivativeControl()) < (capturing ? TS_DWELL_MAX_SPEED_CMS : 65.0f);
+        && positionEstimateGroundspeedCmS(est) < 100.0f && fabsf(getAltitudeDerivativeControl()) < 65.0f;
     if (!settled) {
         plan.settleUs = 0;
     } else if (!plan.settleUs) {

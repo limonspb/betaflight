@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -34,6 +35,16 @@
 
 // Starting down farther from home risks reaching the ground before the landing point.
 #define FP_RESCUE_DESCENT_START_M 5.0f
+#define FP_OVERRUN_LAT_M         8.0f    // a fast gate miss still counts within this lateral corridor
+
+// Start braking one response lag before the constant-deceleration profile.
+#define FP_CARROT_BRAKE_LAG_S    0.50f
+
+static inline float flightPlanGateApproachMps(float cruiseMps, float cornerMps, float remainingM, float referenceMps, float decelMps2)
+{
+    const float brakingM = fmaxf(remainingM - referenceMps * FP_CARROT_BRAKE_LAG_S, 0.0f);
+    return fminf(cruiseMps, sqrtf(cornerMps * cornerMps + 2.0f * decelMps2 * brakingM));
+}
 
 static inline bool flightPlanActionSupported(uint8_t type)
 {

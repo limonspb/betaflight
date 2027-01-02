@@ -32,6 +32,8 @@
 #if ENABLE_TAILSITTER
 extern float hoverAngle[RP_AXIS_COUNT];
 vector2_t hoverPositionErrorCm(void);
+bool hoverWindTurnActive(void);
+void hoverSetWindHeading(float headingDeg);
 #else
 extern float autopilotAngle[RP_AXIS_COUNT]; // degrees
 #endif
