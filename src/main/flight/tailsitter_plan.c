@@ -450,7 +450,9 @@ bool tailsitterPlanTarget(hoverTarget_t *target)
     if ((tailsitterPlanPassing() || plan.pattern) && !plan.recovering) {
         planVelocity(&target->velocityMps);
     }
-    if (!plan.rescue && (tailsitterPlanHolding() || tailsitterPlanPassing())) {
+    if (plan.wingDeparture && plan.leg == TS_LEG_CLIMB_OUT) {
+        target->rateLimitMps = gpsRescueConfig()->ascendRate * 0.01f;
+    } else if (!plan.rescue && (tailsitterPlanHolding() || tailsitterPlanPassing())) {
         target->rateLimitMps = plan.rateMps;
     }
     return true;

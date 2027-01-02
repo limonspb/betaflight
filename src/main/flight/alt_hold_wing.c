@@ -42,6 +42,7 @@
 #include "flight/hover_sticks.h"
 #include "flight/tailsitter.h"
 #include "flight/tailsitter_landing.h"
+#include "pg/tailsitter.h"
 #endif
 
 #include "rx/rx.h"
@@ -151,7 +152,9 @@ static void updateHoverAltitude(timeUs_t taskIntervalUs)
     const float limit = altHoldGetClimbRateCmS();
     const bool adjusting = deadband > 0 && calculateThrottleStatus() != THROTTLE_LOW;
     altHold.targetVelocityCmS = adjusting ? limit * hoverClimbStick(rcCommand[THROTTLE], rcUsToThrottle(autopilotGetEffectiveHoverThrottlePwm()), deadband) : 0;
-    hoverAdvanceAltitude(&altHold.targetAltitudeCm, getAltitudeCmControl(), altHold.targetVelocityCmS, limit, US_TO_INTERVAL(taskIntervalUs));
+    const float rate = altHold.targetVelocityCmS < 0 ? tailsitterSinkLimitCmS(limit) : limit;
+    altHold.targetVelocityCmS = fmaxf(altHold.targetVelocityCmS, -rate);
+    hoverAdvanceAltitude(&altHold.targetAltitudeCm, getAltitudeCmControl(), altHold.targetVelocityCmS, rate, US_TO_INTERVAL(taskIntervalUs));
 }
 #endif
 

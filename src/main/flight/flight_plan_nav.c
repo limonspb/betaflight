@@ -948,6 +948,7 @@ static void setHoverPath(const waypoint_t *wp, const vector3_t *targetM)
     }
     positionNavSetAccelLimits(pointLegAccelMps2(), FP_APPROACH_DECEL_MPS2);
     positionNavSetVerticalProfile(legVertRateMps(wp), startM);
+    positionNavSetSinkLimit(tailsitterConfig()->maxSinkRate * 0.1f);
     const waypoint_t *nextWp = nextPositionalWaypoint(fp.currentIndex + 1);
     vector3_t next;
     if (wp->type == WAYPOINT_TYPE_FLYBY && nextWp && computeTargetEnuM(nextWp, &next)) {
@@ -1016,7 +1017,7 @@ bool flightPlanNavRescueTurnNeeded(timeDelta_t elapsedUs)
     float bearingDeg;
     return elapsedUs < (timeDelta_t)FP_YAW_ALIGN_TIMEOUT_US && tailsitterPlanHeadingReady()
         && flightPlanNavRescueBearing(&bearingDeg)
-        && !yawAligned(imuControlAttitude().values.yaw * 0.1f, bearingDeg);
+        && !yawAligned(imuPilotAttitude().values.yaw * 0.1f, bearingDeg);
 }
 #endif
 
@@ -1099,6 +1100,12 @@ static bool dispatchWaypoint(void)
                 abortMission(FP_ABORT_UNSUPPORTED);
                 return false;
             }
+#if ENABLE_RESCUE_PLAN
+            // Only the vertical climb is free of the wing's climb limit.
+            if (isRescueStop() && effective.type == WAYPOINT_TYPE_HOLD) {
+                effective.vertRate = gpsRescueConfig()->ascendRate;
+            }
+#endif
             setHoverPath(&effective, &targetEnuM);
             fp.legTargetEnuM = targetEnuM;
             fp.legVertRateMps = legVertRateMps(&effective);

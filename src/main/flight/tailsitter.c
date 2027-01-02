@@ -80,6 +80,11 @@ static struct {
     bool paused;
     timeUs_t settledSince;
     float handoverStartWeight;
+    bool knife;
+    float bank;
+    float lean;                     // Cross-course tilt remaining from the start of the departure.
+    float rollStartDeg;
+    vector2_t course;
     float tilt;                 // Nose-up angle of the pilot frame in degrees.
     float weight;               // Blend against the ordinary wing setpoint at the cruise end.
     vector3_t correction;       // Body rates from the outer attitude loop.
@@ -390,6 +395,21 @@ tailsitterRcFrame_e tailsitterRcFrame(void)
     return tailsitterHoverRequested() ? TAILSITTER_RC_HOVER : TAILSITTER_RC_NORMAL;
 }
 
+// Rotate the trimmed aircraft about the departure course. At 90 degrees of
+// bank the selected wingtip points along that course and body yaw lowers the nose.
+static vector3_t knifeToBody(float forward, float left, float up)
+{
+    const float trim = tailsitterConfig()->thrustTrimDeg;
+    float st, ct, sb, cb, sp, cp;
+    sincosf_approx(DEGREES_TO_RADIANS(trim + ts.lean), &st, &ct);
+    sincosf_approx(DEGREES_TO_RADIANS(ts.bank), &sb, &cb);
+    sincosf_approx(DEGREES_TO_RADIANS(ts.tilt + trim), &sp, &cp);
+    const float x = cp * forward + sp * up;
+    const float z = cp * up - sp * forward;
+    const float vertical = sb * left + cb * z;
+    return (vector3_t){ .x = ct * x - st * vertical, .y = cb * left - sb * z, .z = st * x + ct * vertical };
+}
+
 vector3_t tailsitterMapSticks(tailsitterRcFrame_e frame, vector3_t pilot)
 {
     if (frame != TAILSITTER_RC_HOVER) {
@@ -479,6 +499,73 @@ static vector3_t virtualToBody(float roll, float pitch, float yaw)
     return (vector3_t){.x = cosine * roll + sine * yaw, .y = pitch, .z = cosine * yaw - sine * roll};
 }
 
+bool tailsitterKnifeFrame(vector3_t *forward, vector3_t *left, vector3_t *up)
+{
+    if (!ts.knife || (ts.state != TS_TO_CRUISE && ts.state != TS_TO_HOVER)) {
+        return false;
+    }
+    *forward = knifeToBody(1, 0, 0);
+    *left = knifeToBody(0, 1, 0);
+    *up = knifeToBody(0, 0, 1);
+    return true;
+}
+
+static void startKnifeDeparture(float cruise)
+{
+    ts.knife = true;
+    ts.bank = tailsitterConfig()->pilotOrientation == TAILSITTER_LEFT_WING ? 90.0f : -90.0f;
+    // Resolve measured up along and across the selected course. Tilting
+    // away from the selected wing gives an angle beyond vertical.
+    const float trim = tailsitterConfig()->thrustTrimDeg;
+    const float side = ts.bank / 90.0f;
+    const float horizontal = sqrtf(sq(ts.up.x) + sq(ts.up.z));
+    ts.tilt = RADIANS_TO_DEGREES(atan2_approx(horizontal, -side * ts.up.y)) - trim;
+    ts.lean = RADIANS_TO_DEGREES(atan2_approx(ts.up.z, ts.up.x)) - trim;
+    // Roll at the endpoint even if the cruise trim is above the configured elevation.
+    ts.rollStartDeg = cruise;
+    // A relative bearing needs no north reference. Never turn first to find one.
+    ts.course = (vector2_t){{side * rMat.m[NWU_N][Y], side * rMat.m[NWU_W][Y]}};
+    vector2Normalize(&ts.course, &ts.course);
+}
+
+// Start rolling at the measured nose elevation. Reversal restores the bank
+// while the initial cross-course lean continues to decay.
+static float advanceKnife(float goal, float cruise, float step)
+{
+    const float side = tailsitterConfig()->pilotOrientation == TAILSITTER_LEFT_WING ? 90.0f : -90.0f;
+    const bool departing = goal == cruise;
+    if (departing && ts.tilt > ts.rollStartDeg && ts.up.x <= sin_approx(DEGREES_TO_RADIANS(tailsitterConfig()->knifeEdgeAngleDeg))) {
+        ts.rollStartDeg = ts.tilt;
+    }
+    const bool rolling = ts.tilt <= ts.rollStartDeg && (departing || ts.bank != side);
+    const float pitch = (rolling && !departing ? ts.rollStartDeg : goal) - ts.tilt;
+    const float roll = (rolling && departing ? 0.0f : side) - ts.bank;
+    const float length = sqrtf(sq(pitch) + sq(roll) + sq(ts.lean));
+    const float fraction = length > step ? step / length : 1.0f;
+    ts.bank += roll * fraction;
+    ts.lean -= ts.lean * fraction;
+    return pitch * fraction;
+}
+
+static void knifeRates(float pitchRate, float rollRate, float angleGain, bool pilot)
+{
+    const vector3_t left = knifeToBody(0, 1, 0);
+    vector3_t earth;
+    matrixVectorMul(&earth, &rMat, &left);
+    // A filtered POS HOLD yaw rate can outlive the switch edge.
+    if (pilot && getRcDeflectionAbs(FD_YAW) > 0.0f) {
+        ts.course = (vector2_t){{earth.v[NWU_W], -earth.v[NWU_N]}};
+    }
+    const float error = ts.course.x * earth.v[NWU_N] + ts.course.y * earth.v[NWU_W];
+    const float yawRate = floatIsFinite(error) ? RADIANS_TO_DEGREES(angleGain * error) : 0.0f;
+    for (int i = 0; i < XYZ_AXIS_COUNT; i++) {
+        ts.correction.v[i] += pitchRate * left.v[i] + yawRate * ts.up.v[i];
+    }
+    const float trim = DEGREES_TO_RADIANS(tailsitterConfig()->thrustTrimDeg + ts.lean);
+    ts.correction.x += rollRate * cos_approx(trim);
+    ts.correction.z += rollRate * sin_approx(trim);
+}
+
 static float measuredTiltDeg(float cruise, float hover)
 {
     return constrainf(RADIANS_TO_DEGREES(atan2_approx(ts.up.x, ts.up.z)), cruise, hover);
@@ -493,7 +580,14 @@ static void stabilize(tailsitterExit_e reason, bool request, float cruise)
     const float forward = uprightDot(&ts.up, cruise);
     // A valid gravity vector always has a nearer endpoint, even on a
     // wingtip or inverted. Resolve an exact tie in the selected frame.
-    selectFrame(vertical == forward ? request : vertical > forward);
+    const bool hover = vertical == forward ? request : vertical > forward;
+    // OFF continues or reverses the rotation. Keep the immediate wing
+    // handback if the aircraft is already on the cruise side and off track.
+    if (reason == TS_STICK && hoverSwitchAssigned && !request
+        && (hover || !tiltErrorExceeded(&ts.targetUp, &ts.up, HANDOFF_ANGLE_DEG))) {
+        return;
+    }
+    selectFrame(hover);
     ts.reason = reason;
     if (hoverSwitchAssigned) {
         ts.previousRequest = request;
@@ -534,6 +628,9 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
     const float hover = tailsitterHoverTiltDeg();
     const float cruise = -profile->angle_pitch_offset * 0.1f;
     const float gate = cos_approx(DEGREES_TO_RADIANS(HANDOFF_ANGLE_DEG));
+    if (!request && requestChanged && ts.state == TS_HOVER && cfg->pilotOrientation != TAILSITTER_BELLY) {
+        startKnifeDeparture(cruise);
+    }
     if (ts.state == TS_ABORTED && pilot) {
         selectFrame(request);
     } else if (ts.state == TS_ABORTED) {
@@ -543,7 +640,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
         }
     } else if (ts.state == TS_CRUISE || (requestChanged && !(request && ts.state == TS_HOVER))) {
         // A change from ACRO to ANGLE in the same frame only levels the craft.
-        if (ts.state == TS_CRUISE || (!pilot && ts.state == TS_HOVER && !request)) {
+        if (ts.state == TS_CRUISE || (!pilot && ts.state == TS_HOVER && !request && !ts.knife)) {
             ts.tilt = measuredTiltDeg(cruise, hover);
             ts.weight = uprightDot(&ts.up, cruise) >= gate ? 0.0f : 1.0f;
         }
@@ -552,7 +649,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
 
     const float pathRate = request ? cfg->rateToHoverDps : cfg->rateToCruiseDps;
     const bool transition = ts.state == TS_TO_HOVER || ts.state == TS_TO_CRUISE;
-    float pitchRate = 0.0f;
+    float pitchRate = 0.0f, rollRate = 0.0f, leanRate = 0.0f;
     ts.weight = fminf(1.0f, ts.weight + dt * (1e6f / HANDOVER_TIME_US));
     if (transition && ts.paused) {
         // Keep correcting toward the last reference without advancing or completing the rotation.
@@ -561,22 +658,30 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
     } else if (transition) {
         const float goal = request ? hover : cruise;
         const float alignment = uprightDot(&ts.up, goal);
-        if (dt > 0.0f && uprightDot(&ts.up, ts.tilt) >= gate) {
-            const float delta = constrainf(goal - ts.tilt, -pathRate * dt, pathRate * dt);
+        const vector3_t reference = ts.knife ? knifeToBody(0, 0, 1) : virtualToBody(0, 0, 1);
+        if (dt > 0.0f && vector3Dot(&ts.up, &reference) >= gate) {
+            const float bank = ts.bank;
+            const float lean = ts.lean;
+            const float delta = ts.knife ? advanceKnife(goal, cruise, pathRate * dt)
+                : constrainf(goal - ts.tilt, -pathRate * dt, pathRate * dt);
+            rollRate = (bank - ts.bank) / dt;
+            leanRate = (ts.lean - lean) / dt;
             ts.tilt += delta;
             pitchRate = -delta / dt;
             ts.lastProgress = now;
         }
+        const bool atEndpoint = !ts.knife || (ts.lean == 0.0f && fabsf(ts.bank) == (request ? 90.0f : 0.0f));
         // A pilot who reached the hover reference needs full ANGLE authority,
         // even if a disturbance prevents a settled handover.
-        if (pilot && request && ts.tilt == goal && pitchRate == 0.0f) {
+        if (pilot && request && ts.tilt == goal && atEndpoint && pitchRate == 0.0f) {
             selectFrame(true);
         } else if (!pilot && cmpTimeUs(now, ts.lastProgress) > NO_PROGRESS_TIMEOUT_US) {
             ts.reason = TS_STALLED;
         } else if (ts.reason == TS_STALLED) {
             ts.reason = TS_OK;
         }
-        const bool reached = ts.state != TS_HOVER && tiltRateSettled(&ts.up) && fabsf(ts.tilt - goal) < 0.01f && alignment >= gate;
+        const bool reached = ts.state != TS_HOVER && tiltRateSettled(&ts.up) && fabsf(ts.tilt - goal) < 0.01f
+            && atEndpoint && alignment >= gate;
         if (!reached) {
             ts.settled = false;
         } else if (!ts.settled) {
@@ -590,6 +695,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
                 ts.weight = ts.handoverStartWeight * (1.0f - handover);
             }
             if (handover == 1.0f) {
+                ts.knife = false;
                 ts.state = request ? TS_HOVER : TS_CRUISE;
                 ts.reason = TS_OK;
             }
@@ -604,7 +710,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
             roll = nav.rollDeg / cfg->hoverAngleDeg;
             pitch = -nav.pitchDeg / cfg->hoverAngleDeg;
         } else {
-            const float progress = constrainf(tailsitterReferenceAngleDeg() / hover, 0.0f, 1.0f);
+            const float progress = ts.knife ? 0.0f : constrainf(tailsitterReferenceAngleDeg() / hover, 0.0f, 1.0f);
             const vector2_t sticks = orientPilot(angleStick(FD_ROLL), angleStick(FD_PITCH), progress);
             roll = sticks.x;
             pitch = sticks.y;
@@ -613,7 +719,9 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
         roll *= scale;
         pitch *= scale;
     }
-    ts.targetUp = virtualToBody(-sin_approx(pitch), cos_approx(pitch) * sin_approx(roll), cos_approx(pitch) * cos_approx(roll));
+    ts.targetUp = ts.knife
+        ? knifeToBody(-sin_approx(pitch), cos_approx(pitch) * sin_approx(roll), cos_approx(pitch) * cos_approx(roll))
+        : virtualToBody(-sin_approx(pitch), cos_approx(pitch) * sin_approx(roll), cos_approx(pitch) * cos_approx(roll));
     vector3Cross(&ts.correction, &ts.targetUp, &ts.up);
     // The cross product alone vanishes upside down. Keep full leveling
     // beyond 90 degrees, using pitch when either way round is equally short.
@@ -626,7 +734,12 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
         }
     }
     vector3Scale(&ts.correction, &ts.correction, RADIANS_TO_DEGREES(angleGain));
-    ts.correction.y += pitchRate;
+    if (ts.knife) {
+        knifeRates(pitchRate, rollRate, angleGain, pilot);
+        ts.correction.y += leanRate;
+    } else {
+        ts.correction.y += pitchRate;
+    }
     if (ts.state == TS_HOVER && !pilot && nav.controlling) {
         // During a blind takeoff damp only the rotation measured since launch.
         // A GPS correction can rotate the estimated north axis during the probe.
@@ -644,7 +757,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
         }
     }
     // A paused reference needs full leveling authority.
-    if (pitchRate != 0.0f) {
+    if (pitchRate != 0.0f || rollRate != 0.0f || leanRate != 0.0f) {
         limitRate(&ts.correction, 1.5f * pathRate);
     }
 }
@@ -652,6 +765,7 @@ static void updateFrame(timeUs_t now, const pidProfile_t *profile, float angleGa
 static void selectFrame(bool hover)
 {
     ts.state = hover ? TS_HOVER : TS_CRUISE;
+    ts.knife = false;
     ts.tilt = hover ? tailsitterHoverTiltDeg() : 0.0f;
     ts.weight = hover ? 1.0f : 0.0f;
     ts.previousRequest = hover;

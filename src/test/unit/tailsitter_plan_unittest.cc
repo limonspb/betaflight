@@ -217,8 +217,10 @@ TEST_F(TailsitterPlanTest, RescueFromLowHoverClimbsBeforeReturningTheRouteToWing
 {
     hovering = true;
     cruising = false;
+    gpsRescueConfigMutable()->ascendRate = 500;
     ASSERT_TRUE(dispatch(WAYPOINT_TYPE_FLYOVER, -120, 30, 65, TS_ROUTE_RESCUE_DEPARTURE));
     expectTarget(true, 14, -6, 18);
+    EXPECT_FLOAT_EQ(5, goal.rateLimitMps);
     EXPECT_FLOAT_EQ(-120, point.v[ENU_E]);
     EXPECT_FLOAT_EQ(30, point.v[ENU_N]);
     EXPECT_FLOAT_EQ(65, point.v[ENU_U]);

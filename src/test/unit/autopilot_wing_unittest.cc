@@ -66,6 +66,7 @@ extern "C" {
     rcControlsConfig_t rcControlsConfig_System;
     gpsSolutionData_t gpsSol;
     attitudeEulerAngles_t imuControlAttitude(void) { return attitude; }
+    attitudeEulerAngles_t imuPilotAttitude(void) { return attitude; }
     float getAltitudeAccelerationControl(void) { return 0; }
     bool positionNavTargetReached(void) { return false; }
     static bool configured, failed;
@@ -83,7 +84,7 @@ extern "C" {
     timeUs_t imuAttitudeSampleTimeUs(void) { return micros(); }
     void imuSetTailsitterHeadingRecovery(bool) {}
     void tailsitterNavReset(void) { target = {}; }
-    float tailsitterAutoThrottle(float throttle, uint16_t) { return throttle; }
+    float tailsitterAutoThrottle(float throttle) { return throttle; }
     void tailsitterPositionReset(void) {}
     bool tailsitterPositionReady(timeUs_t) { return true; }
     bool tailsitterPositionControl(timeUs_t) { return true; }
@@ -1908,6 +1909,24 @@ TEST(AutopilotWingTest, HoverAltitudeUsesThrottleAndParksAtBothNeutralPositions)
     flightModeFlags = 0;
     runAltHold(1);
     EXPECT_FALSE(autopilotThrottleValid());
+}
+
+TEST(AutopilotWingTest, HoverSinkLimitRestrictsOnlyDescendingStickAndTarget)
+{
+    engageAltHold();
+    configured = true;
+    autopilotConfigMutable()->hoverThrottle = 1580;
+    altHoldConfigMutable()->climbRate = 50;
+    altHoldConfigMutable()->deadband = 20;
+    tailsitterConfigMutable()->maxSinkRate = 20;
+    rcCommand[THROTTLE] = .1f;
+    runAltHold(10);
+    EXPECT_FLOAT_EQ(-2, target.climbMps);
+    EXPECT_NEAR(testAltitudeCm - 20, holdTargetCm(), .01f);
+    rcCommand[THROTTLE] = 1;
+    runAltHold(10);
+    EXPECT_FLOAT_EQ(5, target.climbMps);
+    EXPECT_NEAR(testAltitudeCm + 30, holdTargetCm(), .01f);
 }
 
 TEST(AutopilotWingTest, HoverCollectiveCaptureSurvivesAnEstimateGap)

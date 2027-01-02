@@ -30,7 +30,7 @@
 
 #define TAILSITTER_XY_RESPONSE 0.25f
 
-float tailsitterAutoThrottle(float throttle, uint16_t hoverPwm);
+float tailsitterAutoThrottle(float throttle);
 void tailsitterPositionReset(void);
 bool tailsitterPositionReady(timeUs_t now);
 bool tailsitterPositionControl(timeUs_t now);

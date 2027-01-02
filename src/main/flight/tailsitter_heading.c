@@ -528,13 +528,20 @@ static attitudeEulerAngles_t frameAttitude(bool pilot)
     float sine, cosine;
     sincosf_approx(DEGREES_TO_RADIANS(reference), &sine, &cosine);
     const float upX = rMat.m[NWU_U][X] * cosine - rMat.m[NWU_U][Z] * sine;
-    const float upZ = rMat.m[NWU_U][X] * sine + rMat.m[NWU_U][Z] * cosine;
+    float upZ = rMat.m[NWU_U][X] * sine + rMat.m[NWU_U][Z] * cosine;
     if (!floatIsFinite(upX) || !floatIsFinite(upZ) || !floatIsFinite(rMat.m[NWU_U][Y])) {
         return attitude;
     }
     vector2_t up = { .x = upX, .y = rMat.m[NWU_U][Y] };
     vector2_t forward = { .x = 1.0f };
-    if (pilot && tailsitterConfig()->pilotOrientation != TAILSITTER_BELLY) {
+    vector3_t body, left, vertical;
+    const bool knife = pilot && tailsitterKnifeFrame(&body, &left, &vertical);
+    if (knife) {
+        const vector3_t gravity = {{rMat.m[NWU_U][X], rMat.m[NWU_U][Y], rMat.m[NWU_U][Z]}};
+        up.x = vector3Dot(&gravity, &body);
+        up.y = vector3Dot(&gravity, &left);
+        upZ = vector3Dot(&gravity, &vertical);
+    } else if (pilot && tailsitterConfig()->pilotOrientation != TAILSITTER_BELLY) {
         // Invert the pilot-to-hover rotation before extracting Euler angles.
         const float sign = tailsitterConfig()->pilotOrientation == TAILSITTER_LEFT_WING ? 1.0f : -1.0f;
         const float progress = constrainf(reference / tailsitterHoverTiltDeg(), 0.0f, 1.0f);
@@ -545,7 +552,9 @@ static attitudeEulerAngles_t frameAttitude(bool pilot)
     control.values.roll = lrintf(atan2_approx(up.y, upZ) * (1800.0f / M_PIf));
     control.values.pitch = lrintf((0.5f * M_PIf - acos_approx(constrainf(-up.x, -1.0f, 1.0f))) * (1800.0f / M_PIf));
     // Project the same forward axis onto the horizontal plane for the HUD.
-    const vector3_t body = { .x = forward.x * cosine, .y = forward.y, .z = -forward.x * sine };
+    if (!knife) {
+        body = (vector3_t){ .x = forward.x * cosine, .y = forward.y, .z = -forward.x * sine };
+    }
     vector3_t earth;
     matrixVectorMul(&earth, &rMat, &body);
     const float lengthSq = sq(earth.v[NWU_N]) + sq(earth.v[NWU_W]);

@@ -560,6 +560,9 @@
     0x5b6e, // tailsitter_hover_angle
 #endif
 #if !ENABLE_TAILSITTER
+    0xfe53, // tailsitter_knife_edge_angle
+#endif
+#if !ENABLE_TAILSITTER
     0x00ed, // tailsitter_pilot_orientation
 #endif
 #if !ENABLE_TAILSITTER
@@ -2054,7 +2057,10 @@
     0x5fd5, // ap_tailsitter_crash_angle
 #endif
 #if !ENABLE_TAILSITTER
-    0x92fe, // ap_tailsitter_min_throttle
+    0x83c4, // ap_tailsitter_throttle_floor
+#endif
+#if !ENABLE_TAILSITTER
+    0x0498, // ap_tailsitter_max_sink_rate
 #endif
 #if !(!defined(USE_WING) || ENABLE_TAILSITTER)
     0xffd3, // ap_landing_altitude_m

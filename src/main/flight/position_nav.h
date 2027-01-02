@@ -115,6 +115,11 @@ void positionNavLowerTargetAltitude(float upM);
 
 void positionNavClearTarget(void);
 
+#if ENABLE_TAILSITTER
+// Apply a descent cap to the current leg, including any rate inherited at handover.
+void positionNavSetSinkLimit(float sinkMps);
+#endif
+
 #ifdef USE_WING
 // Fly the active command's target as the end of a line from startEfM, or as the centre of a loiter.
 // positionNavSetTargetEf() reverts to NAV_TRACK_POINT. No-op without an active command.

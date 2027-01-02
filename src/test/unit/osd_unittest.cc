@@ -87,6 +87,7 @@ extern "C" {
     tailsitterState_e tailsitterState(void) { return frame; }
     bool tailsitterActive(void) { return hoverReferenceDeg != 0; }
     float tailsitterReferenceAngleDeg(void) { return hoverReferenceDeg; }
+    bool tailsitterKnifeFrame(vector3_t *, vector3_t *, vector3_t *) { return false; }
 #endif
     matrix33_t rMat;
 

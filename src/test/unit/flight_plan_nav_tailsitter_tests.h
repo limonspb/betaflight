@@ -37,13 +37,20 @@ static bool g_cruiseInactive;
 static bool g_fixedWing, g_switchAssigned;
 static bool g_navFailed;
 static bool g_fresh, g_overflow;
-attitudeEulerAngles_t imuControlAttitude(void) { return attitude; }
+static int pilotOffset;
+attitudeEulerAngles_t imuPilotAttitude(void)
+{
+    auto pilot = attitude;
+    pilot.values.yaw = (pilot.values.yaw + pilotOffset + 3600) % 3600;
+    return pilot;
+}
 bool gyroOverflowDetected(void) { return g_overflow; }
 bool imuAttitudeIsFresh(timeUs_t) { return g_fresh; }
 static bool g_contact;
 static unsigned g_contactChecks;
 
 bool autopilotVtolAvailable(void) { return g_fixedWing; }
+void positionNavSetSinkLimit(float) {}
 bool tailsitterConfigured(void) { return g_fixedWing && (g_switchAssigned || flightPlanNavUsesVtol()); }
 bool tailsitterHoverRequested(void) { return g_hover || g_hoverSwitch; }
 bool tailsitterActive(void) { return g_hover || g_cruiseInactive; }
@@ -81,6 +88,7 @@ protected:
     {
         FlightPlanNavWingTest::SetUp();
         armingFlags = ARMED;
+        pilotOffset = 0;
         g_switchAssigned = true;
         g_fresh = true;
         g_overflow = false;
@@ -320,12 +328,25 @@ TEST_F(FlightPlanNavTailsitterTest, RescueWithSameVerticalOptInAndUntrustedHeadi
     EXPECT_EQ(0, g_disarmCalls);
 }
 
+TEST_F(FlightPlanNavTailsitterTest, WingRescueKeepsTheLowerOfTheWingCapAndTheRequestedClimb)
+{
+    gpsRescueConfigMutable()->ascendRate = 500;
+    autopilotWingConfigMutable()->maxClimbRate = 70;
+    craftAt(0, 460, 10);
+    setVelocity(0, 15);
+    startRescue();
+    expectWing();
+    EXPECT_FLOAT_EQ(5, g_nav.vertRateMps);
+}
+
 TEST_F(FlightPlanNavTailsitterTest, DistantRescueClimbsInHoverFliesHomeInCruiseAndThenRequestsVerticalLanding)
 {
     g_hover = true;
+    gpsRescueConfigMutable()->ascendRate = 500;
     craftAt(0, 460, 10);
     startRescue();
     expectTail(true, 0, 460, 50);
+    EXPECT_FLOAT_EQ(5, g_nav.vertRateMps);
     craftAt(0, 460, 50);
     runTicks(8);
     ASSERT_EQ(1, flightPlanNavGetCurrentIndex());
@@ -339,6 +360,7 @@ TEST_F(FlightPlanNavTailsitterTest, DistantRescueClimbsInHoverFliesHomeInCruiseA
     tick();
     expectWing();
     EXPECT_EQ(NAV_TRACK_LINE, g_nav.track);
+    EXPECT_FLOAT_EQ(3, g_nav.vertRateMps);
     flyRescueTo(0, 0, 50);
     ASSERT_EQ(2, flightPlanNavGetCurrentIndex());
     expectTail(true, 0, 0, 50);
@@ -1032,6 +1054,21 @@ TEST_F(FlightPlanNavTailsitterTest, MissionReturnAtHeightDoesNotWaitForRescueYaw
     EXPECT_TRUE(tailsitterPlanTransition());
     float bearing;
     EXPECT_FALSE(flightPlanNavRescueBearing(&bearing));
+}
+
+TEST_F(FlightPlanNavTailsitterTest, RescueDepartureChecksTheSideThatWillFlyForward)
+{
+    g_hover = true;
+    craftAt(0, 220, 55);
+    attitude.values.yaw = 1800;
+    pilotOffset = 900;
+    startRescue();
+    ASSERT_TRUE(tailsitterPlanFacingHome());
+    EXPECT_TRUE(flightPlanNavRescueTurnNeeded(0));
+    attitude.values.yaw = 900;
+    EXPECT_FALSE(flightPlanNavRescueTurnNeeded(0));
+    tick();
+    EXPECT_TRUE(tailsitterPlanTransition());
 }
 
 TEST_F(FlightPlanNavTailsitterTest, RescueClimbTracksTheLiveBearingAndCanDepartAligned)
