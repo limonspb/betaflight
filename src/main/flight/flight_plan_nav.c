@@ -396,6 +396,7 @@ static void clearModifierState(void);
 static void clearLegYawState(void);
 static void leaveRescuePlan(void);
 static void flyMissionReturn(void);
+static void abortMission(flightPlanAbortReason_e reason);
 #if ENABLE_RESCUE_PLAN
 static uint8_t buildRescuePlan(waypoint_t out[FP_INJECTED_PLAN_MAX], bool climbInPlace);
 #endif
@@ -904,6 +905,10 @@ static bool dispatchWaypoint(void)
     const waypoint_t *wp = drainModifiers();
     if (wp == NULL) {
         completePlan();
+        return false;
+    }
+    if (!flightPlanActionSupported(wp->type)) {
+        abortMission(FP_ABORT_UNSUPPORTED);
         return false;
     }
     if (wp->type == WAYPOINT_TYPE_RTL) {
@@ -2632,6 +2637,29 @@ void flightPlanNavInit(void)
     clearLegYawState();
 }
 
+// A stored plan can outlive its firmware options. Check every action before
+// replacing the current plan, even when starting partway through the mission.
+static bool actionsSupported(const waypoint_t *waypoints, unsigned count)
+{
+    for (unsigned i = 0; i < count; i++) {
+        if (!flightPlanActionSupported(waypoints[i].type)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool storedPlanSupported(void)
+{
+    const flightPlanConfig_t *plan = flightPlanConfig();
+    return plan->waypointCount <= MAX_WAYPOINTS && actionsSupported(plan->waypoints, plan->waypointCount);
+}
+
+static bool missionIndexSupported(uint8_t index)
+{
+    return index < flightPlanConfig()->waypointCount && storedPlanSupported();
+}
+
 void flightPlanNavEngage(void)
 {
     fp.currentIndex = 0;
@@ -2693,6 +2721,11 @@ void flightPlanNavEngage(void)
         return;
     }
 
+    if (!storedPlanSupported()) {
+        fp.active = true;
+        abortMission(FP_ABORT_UNSUPPORTED);
+        return;
+    }
     if (flightPlanConfig()->waypointCount == 0) {
         completePlan();
         fp.active = true;
@@ -2798,9 +2831,17 @@ static void loadInjectedPlan(const waypoint_t *waypoints, uint8_t count)
     dispatchWaypoint();
 }
 
+static bool injectedPlanSupported(const waypoint_t *waypoints, uint8_t count)
+{
+    if (!waypoints || !count || count > FP_INJECTED_PLAN_MAX || !actionsSupported(waypoints, count)) {
+        return false;
+    }
+    return true;
+}
+
 bool flightPlanNavInjectPlan(const waypoint_t *waypoints, uint8_t count)
 {
-    if (!fp.active || waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX) {
+    if (!fp.active || !injectedPlanSupported(waypoints, count)) {
         return false;
     }
     fp.isGuidedPlan = false;
@@ -2811,7 +2852,7 @@ bool flightPlanNavInjectPlan(const waypoint_t *waypoints, uint8_t count)
 
 bool flightPlanNavSetGuidedPlan(const waypoint_t *waypoints, uint8_t count, float orbitRadiusM)
 {
-    if (waypoints == NULL || count == 0 || count > FP_INJECTED_PLAN_MAX || !flightPlanNavMayReplacePlan()) {
+    if (!injectedPlanSupported(waypoints, count) || !flightPlanNavMayReplacePlan()) {
         return false;
     }
     fp.guidedOrbitRadiusM = floatIsFinite(orbitRadiusM) ? orbitRadiusM : 0.0f;
@@ -2905,7 +2946,7 @@ static void flyMissionFromMissionIndex(void)
 
 bool flightPlanNavStartMission(uint8_t index)
 {
-    if (index >= flightPlanConfig()->waypointCount || !flightPlanNavMayReplacePlan()) {
+    if (!missionIndexSupported(index) || !flightPlanNavMayReplacePlan()) {
         return false;
     }
     setMissionIndex(index);
@@ -2930,6 +2971,9 @@ bool flightPlanNavContinueMission(void)
 bool flightPlanNavMissionTakeoffAltitude(uint8_t index, int32_t *altCm)
 {
     const flightPlanConfig_t *config = flightPlanConfig();
+    if (!missionIndexSupported(index)) {
+        return false;
+    }
     const waypoint_t *altChange = NULL;
     for (uint8_t i = index; i < config->waypointCount; i++) {
         const waypoint_t *wp = &config->waypoints[i];
@@ -2948,19 +2992,26 @@ bool flightPlanNavMissionTakeoffAltitude(uint8_t index, int32_t *altCm)
 
 bool flightPlanNavResumeMission(void)
 {
-    if (!fp.active || !fp.isGuidedPlan || !fp.guidedPausedMission || fp.missionIndex >= flightPlanConfig()->waypointCount) {
+    if (!fp.active || !fp.isGuidedPlan || !fp.guidedPausedMission || !missionIndexSupported(fp.missionIndex)) {
         return false;
     }
     restartMissionAt(fp.missionIndex);
     return true;
 }
 
-void flightPlanNavLeaveGuided(void)
+bool flightPlanNavLeaveGuided(void)
 {
+    if (!flightPlanNavIsGuided()) {
+        return true;
+    }
+    if (!storedPlanSupported()) {
+        return false;
+    }
     dropPendingGuidedPlan();
-    if (fp.active && fp.isGuidedPlan) {
+    if (fp.active) {
         restartMissionAt((fp.missionIndex < flightPlanConfig()->waypointCount) ? fp.missionIndex : 0);
     }
+    return true;
 }
 
 uint8_t flightPlanNavGetMissionIndex(void)
@@ -3346,7 +3397,7 @@ uint16_t flightPlanNavGetEtaSeconds(void)
 
 bool flightPlanNavSetCurrentIndex(uint8_t index)
 {
-    if (index >= flightPlanConfig()->waypointCount || fp.missionStartPending) {
+    if (!missionIndexSupported(index) || fp.missionStartPending) {
         return false;
     }
     if (flightPlanNavIsGuided()) {

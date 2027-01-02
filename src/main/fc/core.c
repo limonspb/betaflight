@@ -85,6 +85,7 @@
 #include "flight/position.h"
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
+#include "flight/tailsitter.h"
 
 #include "io/beeper.h"
 #include "io/gps.h"
@@ -321,6 +322,9 @@ static bool accNeedsCalibration(void)
 #if defined(USE_WING) && defined(USE_LAUNCH_WING)
             (isFixedWing() && isModeActivationConditionPresent(BOXLAUNCH)) ||
 #endif
+#if ENABLE_TAILSITTER
+            tailsitterConfigured() ||
+#endif
             isModeActivationConditionPresent(BOXCAMSTAB) ||
             isModeActivationConditionPresent(BOXCALIB) ||
             isModeActivationConditionPresent(BOXACROTRAINER)) {
@@ -362,10 +366,10 @@ bool modeBlocksArming(boxId_e box)
 #if ENABLE_FLIGHT_PLAN
     case BOXAUTOPILOT:
 #endif
-        return !holdFollowsLaunch();
+        return !holdFollowsLaunch() || tailsitterUsesHoverFrame();
 #ifdef USE_GPS_RESCUE
     case BOXGPSRESCUE:
-        return gpsRescueIsConfigured();
+        return gpsRescueIsConfigured() || tailsitterUsesHoverFrame();
 #endif
     default:
         return false;
@@ -473,7 +477,16 @@ if (crashFlipModeActive) {
             unsetArmingDisabled(ARMING_DISABLED_THROTTLE);
         }
 
-        if (!isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP)) {
+        bool badArmingAngle = !isUpright() && !IS_RC_MODE_ACTIVE(BOXCRASHFLIP);
+#if ENABLE_TAILSITTER
+        unsetArmingDisabled(ARMING_DISABLED_TAIL_MODE);
+        if (tailsitterHoverRequested()) {
+            const uint32_t blocker = tailsitterArmingBlocker(micros());
+            badArmingAngle = blocker == ARMING_DISABLED_ANGLE;
+            setArmingDisabled(blocker);
+        }
+#endif
+        if (badArmingAngle) {
             setArmingDisabled(ARMING_DISABLED_ANGLE);
         } else {
             unsetArmingDisabled(ARMING_DISABLED_ANGLE);
@@ -509,11 +522,11 @@ if (crashFlipModeActive) {
             } else {
                 setArmingDisabled(ARMING_DISABLED_GPS);
             }
-            if (IS_RC_MODE_ACTIVE(BOXGPSRESCUE) && modeBlocksArming(BOXGPSRESCUE)) {
-                setArmingDisabled(ARMING_DISABLED_RESC);
-            } else {
-                unsetArmingDisabled(ARMING_DISABLED_RESC);
-            }
+        }
+        if (IS_RC_MODE_ACTIVE(BOXGPSRESCUE) && modeBlocksArming(BOXGPSRESCUE)) {
+            setArmingDisabled(ARMING_DISABLED_RESC);
+        } else {
+            unsetArmingDisabled(ARMING_DISABLED_RESC);
         }
 #endif
 

@@ -46,6 +46,7 @@
 #include "flight/gps_rescue.h"
 #include "flight/pid.h"
 #include "flight/pid_init.h"
+#include "flight/tailsitter.h"
 
 #include "pg/autopilot.h"
 
@@ -389,13 +390,14 @@ static FAST_CODE_NOINLINE void updateFeedforwardFilters(const pidRuntime_t *pid)
 }
 #endif
 
-static FAST_CODE void processRcSmoothingFilter(void)
+static FAST_CODE void processRcSmoothingFilter(bool updateRates)
 {
     static FAST_DATA_ZERO_INIT float rxDataToSmooth[4];
 
-    if (isRxDataNew) {
-        // Get new values to be smoothed
-        for (int i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
+    if (updateRates) {
+        // Between packets a frame switch refreshes only the three rates.
+        const int count = isRxDataNew ? PRIMARY_CHANNEL_COUNT : XYZ_AXIS_COUNT;
+        for (int i = 0; i < count; i++) {
             rxDataToSmooth[i] = i == THROTTLE ? rcCommand[i] : rawSetpoint[i];
             DEBUG_SET(DEBUG_RC_INTERPOLATION, i, i < THROTTLE
                 ? lrintf(rxDataToSmooth[i])
@@ -423,16 +425,16 @@ static FAST_CODE void processRcSmoothingFilter(void)
 #endif // USE_RC_SMOOTHING_FILTER
 
 #ifdef USE_FEEDFORWARD
-static FAST_CODE_NOINLINE void calculateFeedforward(const pidRuntime_t *pid, flight_dynamics_index_t axis)
+static FAST_CODE_NOINLINE void calculateFeedforward(const pidRuntime_t *pid, flight_dynamics_index_t axis, float command)
 {
     const float rxInterval = currentRxIntervalUs * 1e-6f; // seconds
-    const float rcCommandDelta = rcCommand[axis] - feedforwardData.prevRcCommand[axis];
+    const float rcCommandDelta = command - feedforwardData.prevRcCommand[axis];
     float rcCommandDeltaAbs = fabsf(rcCommandDelta);
     const bool isDuplicate = rcCommandDeltaAbs == 0;
     const float setpoint = rawSetpoint[axis];
     const float setpointDelta = setpoint - feedforwardData.prevSetpoint[axis];
 
-    feedforwardData.prevRcCommand[axis] = rcCommand[axis];
+    feedforwardData.prevRcCommand[axis] = command;
     feedforwardData.prevSetpoint[axis] = setpoint;
 
     float rxRate = currentRxRateHz;
@@ -632,6 +634,38 @@ bool shouldUpdateSmoothing(void)
     return false;
 }
 
+#if ENABLE_TAILSITTER && defined(USE_FEEDFORWARD)
+// Compare two stick samples in the new frame. Switching alone must not generate feedforward.
+static void rebaseRcHistory(vector3_t mapped)
+{
+    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        const float command = mapped.v[axis];
+        const float limit = currentControlRateProfile->rate_limit[axis];
+        const float rate = constrainf(applyRates(axis, command, fabsf(command)), -limit, limit);
+        feedforwardData.prevRcCommand[axis] = command;
+        feedforwardData.prevRcCommandDeltaAbs[axis] = 0;
+        feedforwardData.prevSetpoint[axis] = rate;
+        feedforwardData.prevSetpointSpeed[axis] = 0;
+        feedforwardData.prevSetpointSpeedDelta[axis] = 0;
+        feedforwardData.isPrevPacketDuplicate[axis] = false;
+        feedforwardRaw[axis] = 0;
+        feedforwardData.filterSetpointSpeed[axis].state = 0;
+        feedforwardData.filterSetpointDelta[axis].state = 0;
+        if (axis == FD_YAW) {
+            feedforwardYawHoldLpf.state = rate;
+        }
+        if (feedforwardAveraging) {
+            laggedMovingAverageInit(&feedforwardDeltaAvg[axis].filter, feedforwardAveraging + 1, feedforwardDeltaAvg[axis].buf);
+        }
+#ifdef USE_RC_SMOOTHING_FILTER
+        pt3Filter_t *filter = &rcSmoothingData.filterSetpoint[axis];
+        filter->state = filter->state1 = filter->state2 = rate;
+        pt3FilterInit(&rcSmoothingData.filterFeedforward[axis], rcSmoothingData.filterFeedforward[axis].k);
+#endif
+    }
+}
+#endif
+
 FAST_CODE void processRcCommand(void)
 {
     bool updateSmoothing = false;
@@ -654,6 +688,41 @@ FAST_CODE void processRcCommand(void)
         DEBUG_SET(DEBUG_RC_SMOOTHING_RATE, 0, currentRxIntervalUs / 10);  //!< Frame Interval [unit:0.01ms]
         DEBUG_SET(DEBUG_RC_SMOOTHING_RATE, 3, updateSmoothing ? 1 : 0);   //!< Cutoffs Updated
 #endif
+    }
+
+    bool updateRates = isRxDataNew;
+    const float *commands = rcCommand;
+#if ENABLE_TAILSITTER
+    static tailsitterRcFrame_e previousFrame;
+    static bool wasArmed;
+#ifdef USE_FEEDFORWARD
+    static vector3_t previousSticks;
+#endif
+    const tailsitterRcFrame_e frame = tailsitterRcFrame();
+    const bool armed = ARMING_FLAG(ARMED);
+    const bool rebase = frame != previousFrame || (frame != TAILSITTER_RC_DISABLED && armed != wasArmed);
+    vector3_t mapped;
+    if (frame != TAILSITTER_RC_DISABLED || rebase) {
+        const vector3_t sticks = { .x = rcCommand[FD_ROLL], .y = rcCommand[FD_PITCH], .z = rcCommand[FD_YAW] };
+        if (rebase) {
+#ifdef USE_FEEDFORWARD
+            const vector3_t previous = armed != wasArmed || previousFrame == TAILSITTER_RC_DISABLED ? sticks : previousSticks;
+            rebaseRcHistory(tailsitterMapSticks(frame, previous));
+#endif
+            previousFrame = frame;
+            wasArmed = armed;
+            updateRates = true;
+        }
+        if (updateRates) {
+#ifdef USE_FEEDFORWARD
+            previousSticks = sticks;
+#endif
+            mapped = tailsitterMapSticks(frame, sticks);
+            commands = mapped.v;
+        }
+    }
+#endif
+    if (updateRates) {
         maxRcDeflectionAbs = 0.0f;
         // Autopilot yaw control including GPS Rescue. A yaw stick deflection past
         // the deadband hands yaw back to the pilot.
@@ -669,7 +738,7 @@ FAST_CODE void processRcCommand(void)
                 rcDeflection[axis] = 0;
                 rcDeflectionAbs[axis] = 0;
             } else {
-                const float rcCommandf = rcCommand[axis];
+                const float rcCommandf = commands[axis];
                 rcDeflection[axis] = rcCommandf;
                 const float rcCommandfAbs = fabsf(rcCommandf);
                 rcDeflectionAbs[axis] = rcCommandfAbs;
@@ -682,7 +751,9 @@ FAST_CODE void processRcCommand(void)
             DEBUG_SET(DEBUG_ANGLERATE, axis, angleRate);  //!< [index:0..2] Setpoint Rate ({roll|pitch|yaw}) [unit:dps]
 
 #ifdef USE_FEEDFORWARD
-            calculateFeedforward(&pidRuntime, axis);
+            if (isRxDataNew) {
+                calculateFeedforward(&pidRuntime, axis, commands[axis]);
+            }
 #endif // USE_FEEDFORWARD
 
             // log the smoothed Rx Rate from non-outliers, this will not show the steps every three valid packets
@@ -697,7 +768,7 @@ FAST_CODE void processRcCommand(void)
     }
 
 #ifdef USE_RC_SMOOTHING_FILTER
-    processRcSmoothingFilter();
+    processRcSmoothingFilter(updateRates);
 #endif
 
     isRxDataNew = false;
