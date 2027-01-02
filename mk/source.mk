@@ -188,6 +188,9 @@ COMMON_SRC = \
             flight/launch_wing.c \
             flight/tailsitter.c \
             flight/tailsitter_heading.c \
+            flight/tailsitter_landing.c \
+            flight/tailsitter_nav.c \
+            flight/tailsitter_plan.c \
             flight/mixer.c \
             flight/mixer_init.c \
             flight/mixer_tricopter.c \
@@ -532,6 +535,9 @@ SIZE_OPTIMISED_SRC += \
             sensors/acceleration_init.c \
             flight/pid_init.c \
             flight/tailsitter_heading.c \
+            flight/tailsitter_landing.c \
+            flight/tailsitter_nav.c \
+            flight/tailsitter_plan.c \
             pg/tailsitter.c \
             flight/mixer_init.c \
             cli/cli.c \
