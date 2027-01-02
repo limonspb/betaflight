@@ -174,6 +174,8 @@
 #define FP_TURN_IN_RATE_DPS        30.0f
 #define FP_TURN_IN_DONE_DEG        15.0f
 
+#define FP_GEOFENCE_REENTRY_M     5         // back inside the max distance limit only once this far within it
+
 // Landing descends toward a target held this far below the craft for the whole
 // descent, so vertical arrival can never trigger however high it starts;
 // touchdown detection is what ends the descent. The leg's descent rate, not this
@@ -252,10 +254,17 @@ typedef struct fpModifiers_s {
     float    yawRateCapDps;
 } fpModifiers_t;
 
+typedef enum {
+    FP_GEOFENCE_UNKNOWN,
+    FP_GEOFENCE_INSIDE,
+    FP_GEOFENCE_OUTSIDE,
+} fpGeofence_e;
+
 static struct {
     flightPlanNavState_e state;
     uint8_t currentIndex;
     uint8_t missionIndex;       // where the stored mission resumes after it is left
+    uint8_t missionRevision;    // changes with the stored mission and with the waypoint it resumes at
     bool missionPaused;         // the stored mission was left before it completed
 #if ENABLE_TAILSITTER
     enum { RESUME_ANY, RESUME_CRUISE, RESUME_HOVER } resumeFrame;
@@ -286,10 +295,12 @@ static struct {
     uint8_t injectedCount;
     bool guidedPending;         // injected[] holds a guided plan for the next engage
     bool isGuidedPlan;          // the active injected plan is guided
+    bool isGuidedLanding;       // the active injected plan is the landing in place that replaced a guided plan
     bool guidedPausedMission;   // and it took over a mission that can resume
     bool missionStartPending;   // the mission was started while idle and runs at the next engage
     bool missionComplete;       // the stored mission ran to its end and has not changed since
     bool missionReturn;         // the injected plan is the return an RTL item in the stored mission flies
+    fpGeofence_e geofence;      // which side of the max distance limit the craft was on at the last check
     float guidedOrbitRadiusM;   // 0: the configured hold radius; positive orbits clockwise
 
 #if ENABLE_RESCUE_PLAN
@@ -468,13 +479,27 @@ static void rememberMissionIndex(void)
     }
 }
 
+// A YAW_RATE item applies to all later legs, so a start at `index` uses the last one before it.
+// ALT_CHANGE and DELAY apply to one leg only, and are not carried over.
+static float yawRateCapBeforeDps(uint8_t index)
+{
+    const flightPlanConfig_t *config = flightPlanConfig();
+    for (unsigned i = MIN(index, config->waypointCount); i-- > 0;) {
+        if (config->waypoints[i].type == WAYPOINT_TYPE_YAW_RATE) {
+            return config->waypoints[i].speed;
+        }
+    }
+    return 0.0f;
+}
+
 static void setMissionIndex(uint8_t index)
 {
+    fp.missionRevision++;
     fp.missionIndex = index;
 #if ENABLE_TAILSITTER
     fp.resumeFrame = RESUME_ANY;
 #endif
-    fp.missionMod = (fpModifiers_t){ 0 };
+    fp.missionMod = (fpModifiers_t){ .yawRateCapDps = yawRateCapBeforeDps(index) };
 }
 
 static void resetMission(void)
@@ -696,6 +721,22 @@ static const waypoint_t *drainModifiers(void)
     return NULL;
 }
 
+// Modifiers at the end of the mission leave the index past the plan. Its current waypoint is then
+// the last positional one; a plan of modifiers only has none.
+static void returnToLastPositionalWaypoint(void)
+{
+    const flightPlanConfig_t *config = flightPlanConfig();
+    if (fp.currentIndex < config->waypointCount) {
+        return;
+    }
+    for (unsigned i = config->waypointCount; i-- > 0;) {
+        if (!waypointIsModifier(config->waypoints[i].type)) {
+            fp.currentIndex = i;
+            return;
+        }
+    }
+}
+
 // The plan is over. Drop the target and hand the nose back: a leg that commanded a heading would
 // otherwise keep the autopilot steering to it until the mode is switched off.
 static void completePlan(void)
@@ -707,6 +748,7 @@ static void completePlan(void)
         fp.currentIndex = fp.missionIndex;
     }
     if (fp.injectedCount == 0) {
+        returnToLastPositionalWaypoint();
         resetMission();
         fp.missionComplete = true;
     }
@@ -1294,6 +1336,7 @@ static void replaceWithRescuePlan(const waypoint_t *plan, uint8_t count, bool mi
     rememberMissionIndex();
     fp.missionReturn = missionReturn;
     fp.isGuidedPlan = false;
+    fp.isGuidedLanding = false;
     captureAltitudeFrame();
     memcpy(fp.injected, plan, count * sizeof(plan[0]));
     fp.injectedCount = count;
@@ -1912,7 +1955,9 @@ static void startLandingInPlace(timeUs_t currentTimeUs)
 #endif
         .type = WAYPOINT_TYPE_LAND,
     };
+    const bool wasGuided = fp.isGuidedPlan;
     flightPlanNavInjectPlan(&here, 1);
+    fp.isGuidedLanding = wasGuided;
 #else
     const positionEstimate3d_t *est = positionEstimatorGetEstimate();
     startLanding(currentTimeUs, est->position.v[ENU_E] * 0.01f, est->position.v[ENU_N] * 0.01f,
@@ -2332,23 +2377,45 @@ static void flyMissionReturn(void)
     fp.missionReturn = (fp.injectedCount > 0);
 }
 
+// Tracks the side of the limit the craft is on. Returns true while it is outside.
+static bool updateGeofenceSide(void)
+{
+    const uint16_t limitM = autopilotConfig()->maxDistanceFromHomeM;
+    if (limitM == 0 || !STATE(GPS_FIX_HOME)) {
+        return false;
+    }
+    if (GPS_distanceToHome > limitM) {
+        fp.geofence = FP_GEOFENCE_OUTSIDE;
+        return true;
+    }
+    // A craft stopped on the limit must not cross it again with each wander of its GPS.
+    const uint16_t marginM = (fp.geofence == FP_GEOFENCE_OUTSIDE) ? MIN(FP_GEOFENCE_REENTRY_M, limitM / 2) : 0;
+    if (GPS_distanceToHome <= limitM - marginM) {
+        fp.geofence = FP_GEOFENCE_INSIDE;
+    }
+    return false;
+}
+
 static void checkGeofence(timeUs_t currentTimeUs)
 {
-    // An injected plan is itself the geofence response; evaluating the fence
-    // while flying it would re-trigger every cycle.
-    if (fp.injectedCount > 0) {
+    const fpGeofence_e last = fp.geofence;
+    if (!updateGeofenceSide()) {
         return;
     }
 
-    const autopilotConfig_t *cfg = autopilotConfig();
-    if (cfg->maxDistanceFromHomeM == 0 || !STATE(GPS_FIX_HOME)) {
-        return;
-    }
-    if (GPS_distanceToHome <= cfg->maxDistanceFromHomeM) {
+    if (fp.isGuidedPlan) {
+        // Only the crossing counts: a command given outside the limit is the operator's way to
+        // stop, to land or to come back.
+        if (last != FP_GEOFENCE_INSIDE) {
+            return;
+        }
+    } else if (fp.injectedCount > 0) {
+        // A return, a rescue or a wing's landing in place can be the geofence response;
+        // evaluating the fence while flying it would re-trigger every cycle.
         return;
     }
 
-    if (cfg->geofenceAction == AP_GEOFENCE_RTH) {
+    if (autopilotConfig()->geofenceAction == AP_GEOFENCE_RTH) {
         injectReturnHomePlan(currentTimeUs);
     } else {
         startLandingInPlace(currentTimeUs);
@@ -2909,6 +2976,8 @@ void flightPlanNavInit(void)
     fp.missionStartPending = false;
     fp.missionComplete = false;
     fp.missionReturn = false;
+    fp.isGuidedLanding = false;
+    fp.geofence = FP_GEOFENCE_UNKNOWN;
     fp.guidedOrbitRadiusM = 0.0f;
     fp.patternPending = false;
     fp.patternActive = false;
@@ -2993,6 +3062,8 @@ void flightPlanNavEngage(void)
     fp.guidedPausedMission = false;
     fp.missionStartPending = false;
     fp.missionReturn = false;
+    fp.isGuidedLanding = false;
+    fp.geofence = FP_GEOFENCE_UNKNOWN;
     if (!guided) {
         fp.injectedCount = 0;
     }
@@ -3087,6 +3158,7 @@ void flightPlanNavDisengage(void)
     fp.state = FP_NAV_IDLE;
     fp.injectedCount = 0;
     fp.missionReturn = false;
+    fp.isGuidedLanding = false;
     fp.isGuidedPlan = false;
     fp.guidedPausedMission = false;
     fp.hdgFaultTimeS = 0.0f;
@@ -3147,6 +3219,7 @@ static void loadInjectedPlan(const waypoint_t *waypoints, uint8_t count)
 {
     rememberMissionIndex();
     fp.missionReturn = false;
+    fp.isGuidedLanding = false;
     memcpy(fp.injected, waypoints, count * sizeof(*waypoints));
     fp.injectedCount = count;
     fp.currentIndex = 0;
@@ -3231,8 +3304,17 @@ bool flightPlanNavIsGuided(void)
 
 bool flightPlanNavIsGuidedLanding(void)
 {
+    if (fp.state == FP_NAV_ABORTED) {
+        return false;
+    }
+    if (fp.active && fp.isGuidedLanding) {
+        return true;
+    }
     const waypoint_t *wp = NULL;
     if (fp.active && fp.isGuidedPlan) {
+        if (fp.state == FP_NAV_LANDING) {
+            return true;    // the geofence can land a plan that has no LAND waypoint
+        }
         wp = currentWaypoint();
     } else if (!fp.active && fp.guidedPending) {
         wp = &fp.injected[0];
@@ -3244,6 +3326,7 @@ static void restartMissionAt(uint8_t index)
 {
     fp.injectedCount = 0;
     fp.missionReturn = false;
+    fp.isGuidedLanding = false;
     fp.isGuidedPlan = false;
     fp.guidedPausedMission = false;
     fp.currentIndex = index;
@@ -3258,19 +3341,38 @@ static void restartMissionAt(uint8_t index)
     dispatchWaypoint();
 }
 
+static void flyMissionFromMissionIndex(void)
+{
+    flightPlanNavCancelGuided();
+    leaveRescuePlan();
+    if (fp.active) {
+        restartMissionAt(fp.missionIndex);
+    } else {
+        fp.missionStartPending = true;
+    }
+}
+
 bool flightPlanNavStartMission(uint8_t index)
 {
     if (!missionIndexSupported(index) || !flightPlanNavMayReplacePlan()) {
         return false;
     }
     setMissionIndex(index);
-    flightPlanNavCancelGuided();
-    leaveRescuePlan();
-    if (fp.active) {
-        restartMissionAt(index);
-    } else {
-        fp.missionStartPending = true;
+    flyMissionFromMissionIndex();
+    return true;
+}
+
+bool flightPlanNavContinueMission(void)
+{
+    if (flightPlanConfig()->waypointCount == 0 || !flightPlanNavMayReplacePlan()) {
+        return false;
     }
+    // An aborted mission was not left yet, so its leg is not remembered
+    rememberMissionIndex();
+    if (fp.missionIndex >= flightPlanConfig()->waypointCount) {
+        setMissionIndex(0);
+    }
+    flyMissionFromMissionIndex();
     return true;
 }
 
@@ -3339,6 +3441,11 @@ bool flightPlanNavLeaveGuided(void)
 uint8_t flightPlanNavGetMissionIndex(void)
 {
     return missionRunning() ? fp.currentIndex : fp.missionIndex;
+}
+
+uint8_t flightPlanNavGetMissionRevision(void)
+{
+    return fp.missionRevision;
 }
 
 bool flightPlanNavIsMissionPaused(void)
@@ -3532,6 +3639,11 @@ void flightPlanNavUpdate(timeUs_t currentTimeUs)
         fp.measFiltValid = false;
         dispatchWaypoint();
         return;
+    }
+
+    if (fp.state == FP_NAV_LANDING || fp.state == FP_NAV_COMPLETE || fp.state == FP_NAV_ABORTED) {
+        // The limit has no action here, but the next command must know on which side it was given.
+        updateGeofenceSide();
     }
 
     if (fp.state == FP_NAV_LANDING) {
