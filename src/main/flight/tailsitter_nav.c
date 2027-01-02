@@ -134,9 +134,8 @@ bool tailsitterPositionControl(timeUs_t now)
     positionValid = hoverPositionControl() && floatIsFinite(hoverAngle[AI_ROLL])
         && floatIsFinite(hoverAngle[AI_PITCH]) && floatIsFinite(hoverYawRate());
     const float limit = MIN(tailsitterConfig()->hoverAngleDeg, autopilotConfig()->maxAngle);
-    const float groundCm = landing ? tailsitterLandingGroundCm() : 0.0f;
     if (positionValid && !hoverWindTurnActive() && canTurn && fabsf(hoverAngle[AI_PITCH]) >= 0.95f * limit
-        && getAltitudeCmControl() - groundCm > autopilotConfig()->landingAltitudeM * 100.0f) {
+        && (landing || getAltitudeCmControl() > autopilotConfig()->landingAltitudeM * 100.0f)) {
         const vector2_t velocity = {{ est->velocity.x, est->velocity.y }};
         const vector2_t error = {{ cmd->targetPosEfM.x * 100.0f - est->position.x, cmd->targetPosEfM.y * 100.0f - est->position.y }};
         if (vector2Dot(&error, &velocity) < 0 && vector2Norm(&error) > autopilotConfig()->waypointHoldRadius) {

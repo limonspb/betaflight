@@ -64,7 +64,7 @@ rcControlsConfig_t rcControlsConfig_System;
 posHoldConfig_t posHoldConfig_System;
 float rcCommand[4];
 static timeUs_t clockUs;
-static float rate, heading, groundCm;
+static float rate, heading;
 static bool emergency;
 static bool climbActive;
 static float climbBearing;
@@ -81,7 +81,7 @@ bool tailsitterPilotHold(void) { return !FLIGHT_MODE(AUTOPILOT_MODE); }
 vector2_t tailsitterPilotTilt(void) { return sticks; }
 float getRcDeflectionAbs(int axis) { return fabsf(sticks.v[axis]); }
 bool tailsitterLandingActive(void) { return rate > 0; }
-float tailsitterLandingGroundCm(void) { return groundCm; }
+float tailsitterLandingGroundCm(void) { return 0; }
 float tailsitterLandingRateCmS(void) { return rate; }
 bool tailsitterLandingIsEmergency(void) { return emergency; }
 bool isBelowLandingAltitude(void) { return estimate.position.z < 700; }
@@ -167,7 +167,7 @@ protected:
         pilotOffset = 0;
         climbActive = false;
         sticks = {};
-        rate = wingWeight = groundCm = 0;
+        rate = wingWeight = 0;
         emergency = false;
         dwellPending = recovering = false;
         headingValid = attitudeFresh = true;
@@ -431,7 +431,7 @@ TEST_F(TailsitterNavTest, PowerFloorAndCruiseCarryRespectTheMaximum)
     }
 }
 
-TEST_F(TailsitterNavTest, LandingWindTurnUsesPadClearanceAndReleasesYawToPilot)
+TEST_F(TailsitterNavTest, LandingWindTurnCanStartAtAnyHeightAndReleasesYawToPilot)
 {
     flightModeFlags |= AUTOPILOT_MODE;
     goal.pilot = false;
@@ -441,48 +441,62 @@ TEST_F(TailsitterNavTest, LandingWindTurnUsesPadClearanceAndReleasesYawToPilot)
     positionNavSetTargetEf(&pad, 5, 2, .5f, true, nullptr, nullptr);
     ASSERT_TRUE(step());
     ASSERT_TRUE(positionNavTargetReached());
-    groundCm = 300;
     autopilotSetNavHeadingOverride(true, -90); // Earlier launch bearing.
     rate = 50;
     ASSERT_TRUE(step());
     EXPECT_NEAR(0, yawRate, .01f);
     estimate.position.y = -900;
     estimate.velocity.y = -100;
+    rate = 0;
     for (int i = 0; i < 100; i++) {
         ASSERT_TRUE(step());
     }
     ASSERT_GT(fabsf(pitchDeg), 22);
-    EXPECT_NEAR(0, yawRate, .01f);
-    estimate.position.z += 1;
-    emergency = true;
-    ASSERT_TRUE(step());
-    ASSERT_TRUE(step());
-    EXPECT_NEAR(0, hoverYawRate(), .01f);
-    emergency = false;
-    ASSERT_TRUE(step());
-    ASSERT_TRUE(step());
-    ASSERT_GT(fabsf(yawRate), 10);
-    const float turnRate = yawRate;
-    for (int height : {1000, 999}) {
-        estimate.position.z = height;
-        ASSERT_TRUE(step());
-        EXPECT_TRUE(hoverWindTurnActive());
-        EXPECT_GT(turnRate * yawRate, 0);
-    }
-    // A new point below the threshold must neither inherit nor restart the turn.
-    autopilotConfigMutable()->yawMode = YAW_MODE_BEARING; // New point is due north.
-    positionNavSetTargetEf(&pad, 5, 2, .5f, true, nullptr, nullptr);
-    ASSERT_TRUE(step());
     EXPECT_FALSE(hoverWindTurnActive());
-    EXPECT_NEAR(0, yawRate, .01f);
-    estimate.position.z = 1001;
-    for (int i = 0; i < 100; i++) {
+    rate = 50;
+    for (int height : {1000, 700, 200}) {
+        estimate.position.z = height;
+        emergency = true;
         ASSERT_TRUE(step());
+        EXPECT_FALSE(hoverWindTurnActive());
+        EXPECT_NEAR(0, hoverYawRate(), .01f);
+        emergency = false;
+        ASSERT_TRUE(step());
+        ASSERT_TRUE(step());
+        EXPECT_TRUE(hoverWindTurnActive()) << height;
+        EXPECT_GT(fabsf(yawRate), 10) << height;
     }
-    ASSERT_TRUE(hoverWindTurnActive());
     flightModeFlags &= ~AUTOPILOT_MODE;
     rate = 0;
     goal.pilot = true;
+    ASSERT_TRUE(step());
+    EXPECT_FALSE(hoverWindTurnActive());
+    EXPECT_NEAR(0, yawRate, .01f);
+}
+
+TEST_F(TailsitterNavTest, NonLandingWindTurnStillRequiresHeight)
+{
+    flightModeFlags |= AUTOPILOT_MODE;
+    goal.pilot = false;
+    autopilotConfigMutable()->landingAltitudeM = 7;
+    autopilotConfigMutable()->waypointHoldRadius = 200;
+    autopilotConfigMutable()->yawMode = YAW_MODE_BEARING;
+    const vector3_t point = {{0, 20, 10}};
+    positionNavSetTargetEf(&point, 5, 2, .5f, true, nullptr, nullptr);
+    estimate.velocity.y = -100;
+    for (int height : {200, 700, 701}) {
+        estimate.position.z = height;
+        for (int i = 0; i < 100; i++) {
+            ASSERT_TRUE(step());
+        }
+        ASSERT_FALSE(positionNavTargetReached());
+        ASSERT_GT(fabsf(pitchDeg), 22);
+        EXPECT_EQ(height > 700, hoverWindTurnActive());
+    }
+    estimate.position.z = 200;
+    ASSERT_TRUE(step());
+    EXPECT_TRUE(hoverWindTurnActive());
+    positionNavSetTargetEf(&point, 5, 2, .5f, true, nullptr, nullptr);
     ASSERT_TRUE(step());
     EXPECT_FALSE(hoverWindTurnActive());
     EXPECT_NEAR(0, yawRate, .01f);
