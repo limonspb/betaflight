@@ -51,6 +51,9 @@
 #define VERT_ACCEPTANCE_M      0.5f
 
 static positionNavCommand_t cmd;
+#if ENABLE_TAILSITTER
+static float sinkLimitMps;
+#endif
 static vector3_t previousTargetVelMps;
 static bool previousTargetVelValid;     // previousTargetVelMps is a velocity that was commanded
 static vector3_t currentTargetVelCmS;
@@ -74,6 +77,15 @@ void positionNavReset(void)
     withinAcceptanceAltitude = false;
 }
 
+void positionNavResetArrival(void)
+{
+    cmd.completed = false;
+    cmd.completionSignalled = false;
+    cmd.settleS = 0.0f;
+    withinAcceptanceRadius = false;
+    withinAcceptanceAltitude = false;
+}
+
 void positionNavSetTargetEf(
     const vector3_t *targetPosEfM,
     float cruiseSpeedMps,
@@ -87,14 +99,16 @@ void positionNavSetTargetEf(
     const bool handOver = cmd.active;
     cmd.active = true;
     cmd.sequence++;
-    cmd.completed = false;
-    cmd.completionSignalled = false;
+    positionNavResetArrival();
 
     cmd.targetPosEfM = *targetPosEfM;
     cmd.fixedTarget = true;
     cmd.includeAltitude = includeAltitude;
     cmd.cruiseSpeedMps = cruiseSpeedMps;
     cmd.vertRateMps = 0.0f;
+#if ENABLE_TAILSITTER
+    sinkLimitMps = 0;
+#endif
     cmd.rampAltM = 0.0f;
     cmd.rampValid = false;
     cmd.rampRateMps = currentTargetVelCmS.v[ENU_U] * 0.01f;
@@ -107,7 +121,6 @@ void positionNavSetTargetEf(
     cmd.acceptanceRadiusM = acceptanceRadiusM;
     cmd.completionSpeedMps = completionSpeedMps;
     cmd.settleTimeoutS = 0.0f;
-    cmd.settleS = 0.0f;
     cmd.maxAngleDeg = 0.0f;
     cmd.altitudeArrivalRequired = true;
 
@@ -125,8 +138,6 @@ void positionNavSetTargetEf(
     previousTargetVelMps.v[ENU_N] = currentTargetVelCmS.v[ENU_N] * 0.01f;
     previousTargetVelMps.v[ENU_U] = 0.0f;
     previousTargetVelValid = handOver;
-    withinAcceptanceRadius = false;
-    withinAcceptanceAltitude = false;
 }
 
 void positionNavMoveTargetEf(const vector3_t *targetPosEfM)
@@ -240,6 +251,17 @@ void positionNavSetVerticalProfile(float rateMps, float startAltM)
     currentTargetVelCmS.v[ENU_U] = cmd.includeAltitude ? cmd.rampRateMps * 100.0f : 0.0f;
 }
 
+#if ENABLE_TAILSITTER
+void positionNavSetSinkLimit(float sinkMps)
+{
+    sinkLimitMps = sinkMps;
+    if (sinkMps > 0 && cmd.rampRateMps < -sinkMps) {
+        cmd.rampRateMps = -sinkMps;
+        currentTargetVelCmS.v[ENU_U] = -sinkMps * 100.0f;
+    }
+}
+#endif
+
 void positionNavSetAccelLimits(float maxAccelMps2, float maxDecelMps2)
 {
     cmd.maxAccelMps2 = maxAccelMps2;
@@ -306,6 +328,11 @@ static float updateVerticalRamp(float dt, float posUpM)
         cmd.rampValid = true;
     }
     cmd.rampRateMps = slewedVerticalRampRateMps(dt);
+#if ENABLE_TAILSITTER
+    if (sinkLimitMps > 0) {
+        cmd.rampRateMps = fmaxf(-sinkLimitMps, cmd.rampRateMps);
+    }
+#endif
     if (dt > 0.0f) {
         const float targetAltM = cmd.targetPosEfM.v[ENU_U];
         const float rampBeforeM = cmd.rampAltM;
@@ -322,6 +349,11 @@ static float updateVerticalRamp(float dt, float posUpM)
         const float walkM = legVertRateMps() * dt;
         if (cmd.rampAltM > posUpM + leashM) {
             cmd.rampAltM = fmaxf(posUpM + leashM, fminf(cmd.rampAltM, rampBeforeM) - walkM);
+#if ENABLE_TAILSITTER
+            if (sinkLimitMps > 0) {
+                cmd.rampAltM = fmaxf(cmd.rampAltM, rampBeforeM - sinkLimitMps * dt);
+            }
+#endif
         } else if (cmd.rampAltM < posUpM - leashM) {
             cmd.rampAltM = fminf(posUpM - leashM, fmaxf(cmd.rampAltM, rampBeforeM) + walkM);
         }

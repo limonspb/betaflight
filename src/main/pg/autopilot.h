@@ -39,6 +39,8 @@
 #define AP_HOVER_THROTTLE_DEFAULT 1275U
 #endif
 #define AUTOPILOT_PID_GAIN_MAX 200
+#define AP_HOVER_TOUCHDOWN_CM_S 50
+#define AP_HOVER_DETECTION_DS 10
 
 // Yaw control modes
 typedef enum {

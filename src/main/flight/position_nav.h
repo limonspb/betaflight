@@ -113,7 +113,14 @@ void positionNavMoveTargetEf(const vector3_t *targetPosEfM);
 // craft for as long as it lasts. No-op when there is no active command.
 void positionNavLowerTargetAltitude(float upM);
 
+// Recheck arrival after interrupted guidance, preserving the command and its ramps.
+void positionNavResetArrival(void);
 void positionNavClearTarget(void);
+
+#if ENABLE_TAILSITTER
+// Apply a descent cap to the current leg, including any rate inherited at handover.
+void positionNavSetSinkLimit(float sinkMps);
+#endif
 
 #ifdef USE_WING
 // Fly the active command's target as the end of a line from startEfM, or as the centre of a loiter.

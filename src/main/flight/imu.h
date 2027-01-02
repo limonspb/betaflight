@@ -110,8 +110,14 @@ static inline bool imuReadUp(timeUs_t now, vector3_t *up)
     return floatIsFinite(normSq) && normSq > 0.98f && normSq < 1.02f;
 }
 
+attitudeEulerAngles_t imuControlAttitude(void);
 attitudeEulerAngles_t imuPilotAttitude(void);
 #else
+static inline attitudeEulerAngles_t imuControlAttitude(void)
+{
+    return attitude;
+}
+
 static inline attitudeEulerAngles_t imuPilotAttitude(void)
 {
     return attitude;

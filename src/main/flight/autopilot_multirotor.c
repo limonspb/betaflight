@@ -22,7 +22,7 @@
 
 #include "platform.h"
 
-#ifndef USE_WING
+#if !defined(USE_WING) || ENABLE_TAILSITTER
 
 #include "build/debug.h"
 #include "common/axis.h"
@@ -34,6 +34,13 @@
 #include "fc/rc_controls.h"
 #include "fc/runtime_config.h"
 
+#if ENABLE_TAILSITTER
+#include "flight/flight_plan_nav.h"
+#include "flight/tailsitter.h"
+#include "flight/tailsitter_landing.h"
+#include "flight/tailsitter_nav.h"
+#include "pg/tailsitter.h"
+#endif
 #include "flight/imu.h"
 #include "flight/position.h"
 #include "flight/position_estimator.h"
@@ -102,7 +109,7 @@ typedef enum {
 #define AP_STATUS_FLAGS_FAILURE (AP_STATUS_CONTROL_FAILURE | AP_STATUS_FORCE_PITCH_FWD | AP_STATUS_SENSORS_NOT_OK)
 
 // Live status: operational bits track the current loop, failure bits are latched
-// until the control path recovers. See positionControl() for the latching logic.
+// until the control path recovers. See hoverPositionControl() for the latching logic.
 static uint16_t apStatusFlags = 0;
 
 #ifndef POSHOLD_TASK_RATE_HZ
@@ -174,6 +181,7 @@ static struct {
     float targetAltitudeCm;
     timeUs_t lastRequestUs;
     bool requested;
+    float rateCmS;
 } landing;
 
 static float altitudeI = 0.0f;
@@ -206,7 +214,11 @@ static bool apYawActive = false;
 static float apYawAttenuator = 0.0f;
 static float apYawRateLimitDps = 0.0f;
 static bool apYawCourseValid = false;
-static bool apNavHeadingOverrideValid = false;   // mission pre-turn: nose commanded onto the next leg
+static enum {
+    NAV_HEADING_DEFAULT,
+    NAV_HEADING_OVERRIDE,
+    NAV_HEADING_WIND,
+} apNavHeadingSource;
 static float apNavHeadingOverrideDeg = 0.0f;
 static bool apYawHoldHeadingValid = false;       // position hold: heading captured on engagement
 static float apYawHoldHeadingDeg = 0.0f;
@@ -272,7 +284,12 @@ typedef struct autopilotState_s {
     unsigned debugAxis;
 } autopilotState_t;
 
+#if ENABLE_TAILSITTER
+float hoverAngle[RP_AXIS_COUNT];
+#else
 float autopilotAngle[RP_AXIS_COUNT];
+#define hoverAngle autopilotAngle
+#endif
 
 static autopilotState_t ap = {
     .sanityCheckDistance = SANITY_CHECK_DISTANCE,
@@ -280,6 +297,7 @@ static autopilotState_t ap = {
     .wasSticksActive = false,
 };
 
+#ifndef USE_WING
 // TASK_ALTHOLD and TASK_POSHOLD are event driven off positionEstimatorUpdate(),
 // so their interval is whatever the estimator delivers rather than the nominal
 // task period, and every dt in the control loops has to be measured. The
@@ -299,6 +317,7 @@ timeUs_t autopilotTaskIntervalUs(timeUs_t nominalIntervalUs)
                      (timeDelta_t)(nominalIntervalUs / AP_TASK_INTERVAL_MIN_DIVIDER),
                      (timeDelta_t)(nominalIntervalUs * AP_TASK_INTERVAL_MAX_MULTIPLIER));
 }
+#endif
 
 static float posLpfDtS = 0.0f;  // interval the F filter gains are currently set for
 
@@ -346,12 +365,15 @@ static void setYawDisableReason(uint8_t reason)
     DEBUG_SET(DEBUG_AUTOPILOT_HEADING, 7, apYawDisableReason);  //!< Yaw Disable Reason
 }
 
-void autopilotInit(void)
+void hoverControlInit(void)
 {
     const autopilotConfig_t *cfg = autopilotConfig();
     initPidLpfs();
 
     ap.maxAngle = cfg->maxAngle;
+#if ENABLE_TAILSITTER
+    ap.maxAngle = MIN(ap.maxAngle, tailsitterConfig()->hoverAngleDeg);
+#endif
     ap.debugAxis = (gyroConfig()->gyro_filter_debug_axis == FD_PITCH) ? 1 : 0; // 1 for Pitch / North, 0 for Roll / East
 
     altitudeKp = cfg->altitudeP * ALTITUDE_P_SCALE;
@@ -367,6 +389,13 @@ void autopilotInit(void)
     xyPid.Kf = cfg->positionF * XY_F_SCALE;
     xyKDrag  = fminf(cfg->velocityDragCoeff * XY_DRAG_SCALE, 0.5f * xyPid.Kd); // keep drag a fraction of D so it can never reverse net damping
 
+#if ENABLE_TAILSITTER
+    xyPid.Kp *= TAILSITTER_XY_RESPONSE;
+    xyPid.Kd *= TAILSITTER_XY_RESPONSE;
+    xyPid.Ka *= TAILSITTER_XY_RESPONSE;
+    xyPid.Kf *= TAILSITTER_XY_RESPONSE;
+    xyKDrag *= TAILSITTER_XY_RESPONSE;
+#endif
     ap.sticksActive = false;
     ap.wasSticksActive = false;
     ap.speedXY = 0.0f;
@@ -377,14 +406,16 @@ void autopilotInit(void)
     abortNavRequested = false;
     headingRecovery = false;
     forceLevelPark = false;
-    apNavHeadingOverrideValid = false;
+    apNavHeadingSource = NAV_HEADING_DEFAULT;
     disableYawControl();
     setYawDisableReason(0);
     apYawRateLimitDps = 0.0f;
+#ifndef USE_WING
     positionNavInit();
+#endif
 }
 
-void resetAltitudeControl(void)
+void hoverResetAltitude(void)
 {
     landing.requested = false;
     altitudeI = 0.0f;
@@ -429,6 +460,11 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
     altitudeI += altitudeErrorCm * altitudeKi * itermRelax * taskIntervalS;
     altitudeI = constrainf(altitudeI, -ALTITUDE_I_LIMIT, ALTITUDE_I_LIMIT);
     const float velMax = (velLimitCmS > 1.0f) ? velLimitCmS : ALTITUDE_VEL_CMD_MAX_DEFAULT_CM_S;
+#if ENABLE_TAILSITTER
+    const float sinkMax = tailsitterSinkLimitCmS(velMax);
+#else
+    const float sinkMax = velMax;
+#endif
     // P is opposed by D, so the climb settles where P + D = 0, i.e. at
     // errorCm * Kp / Kd. Clamping P to the offset D produces at velMax makes
     // that settling point velMax exactly - without this the velocity limit has
@@ -437,10 +473,9 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
     // would only strip the proportional response: leave P alone in that case.
     float altitudeP = altitudeErrorCm * altitudeKp;
     if (altitudeKd > 0.0f) {
-        const float altitudePLimit = velMax * altitudeKd;
-        altitudeP = constrainf(altitudeP, -altitudePLimit, altitudePLimit);
+        altitudeP = constrainf(altitudeP, -sinkMax * altitudeKd, velMax * altitudeKd);
     }
-    const float targetVerticalVelocity = constrainf(targetAltitudeVelCmS, -velMax, velMax);
+    const float targetVerticalVelocity = constrainf(targetAltitudeVelCmS, -sinkMax, velMax);
     float dBoost = 1.0f;
     const float boostThreshold = 500.0f; // 5m/s
     const float absVerticalVelocity = fabsf(verticalVelocity);
@@ -463,7 +498,13 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
                          + hoverOffset;
 
     // Tilt Compensation and limiting
+#if ENABLE_TAILSITTER
+    float sine, cosine;
+    sincosf_approx(DEGREES_TO_RADIANS(tailsitterConfig()->thrustTrimDeg), &sine, &cosine);
+    const float tiltMultiplier = 1.0f / fmaxf(rMat.m[NWU_U][X] * cosine + rMat.m[NWU_U][Z] * sine, 0.5f);
+#else
     const float tiltMultiplier = 1.0f / fmaxf(getCosTiltAngle(), 0.5f);
+#endif
     throttleOffset *= tiltMultiplier;
 
     float newThrottle = PWM_RANGE_MIN + throttleOffset;
@@ -471,6 +512,9 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
 
     throttleOut = scaleRangef(newThrottle, MAX(rxConfig()->mincheck, PWM_RANGE_MIN), PWM_RANGE_MAX, 0.0f, 1.0f);
     throttleOut = constrainf(throttleOut, 0.0f, 1.0f);
+#if ENABLE_TAILSITTER
+    throttleOut = tailsitterAutoThrottle(throttleOut);
+#endif
 
     DEBUG_SET(DEBUG_AUTOPILOT_ALTITUDE, 0, lrintf(newThrottle));       //!< Throttle Output [unit:us]
     DEBUG_SET(DEBUG_AUTOPILOT_ALTITUDE, 1, lrintf(targetAltitudeCm));  //!< Target Altitude [unit:cm]
@@ -487,7 +531,7 @@ static void runAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, 
 
 }
 
-void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS)
+void hoverAltitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS)
 {
     landing.requested = false;
     runAltitudeControl(targetAltitudeCm, taskIntervalUs, targetAltitudeVelCmS, velLimitCmS);
@@ -500,7 +544,7 @@ static void updatePositionHoldTarget(void)
     posHoldStartPosition = *currentPos;
 }
 
-void setSticksActiveStatus(bool areSticksActive)
+void hoverSetSticksActive(bool areSticksActive)
 {
     ap.sticksActive = areSticksActive;
 }
@@ -542,11 +586,26 @@ void autopilotForceLevelPark(bool request)
 
 void autopilotSetNavHeadingOverride(bool valid, float headingDeg)
 {
-    apNavHeadingOverrideValid = valid;
+    apNavHeadingSource = valid ? NAV_HEADING_OVERRIDE : NAV_HEADING_DEFAULT;
     apNavHeadingOverrideDeg = headingDeg;
 }
 
+#if ENABLE_TAILSITTER
+bool hoverWindTurnActive(void)
+{
+    return apNavHeadingSource == NAV_HEADING_WIND;
+}
+
+void hoverSetWindHeading(float headingDeg)
+{
+    apNavHeadingSource = NAV_HEADING_WIND;
+    apNavHeadingOverrideDeg = headingDeg;
+}
+
+vector2_t hoverPositionErrorCm(void)
+#else
 vector2_t autopilotGetPositionErrorCm(void)
+#endif
 {
     return distanceError;
 }
@@ -623,14 +682,13 @@ static void initNavMode(void)
     ap.navPointValid = false;
 }
 
-void resetPositionControl(unsigned taskRateHz)
+void hoverResetPosition(void)
 {
-    UNUSED(taskRateHz);
     abortNavRequested = false;
     headingRecovery = false;
     forceLevelPark = false;
     apStatusFlags = 0; // fresh engagement: clear any latched failure bits
-    apNavHeadingOverrideValid = false;
+    apNavHeadingSource = NAV_HEADING_DEFAULT;
     ap.sticksActive = false;
     ap.wasSticksActive = false;
     disableYawControl();
@@ -638,8 +696,10 @@ void resetPositionControl(unsigned taskRateHz)
     apYawCourseValid = false;
     wasAngleSaturated = false;
     // Initialise the nav system
+#ifndef USE_WING
     positionEstimatorEnableXY(true);
     positionNavReset();
+#endif
     wasNavActive = false; // will be enabled as required
     ap.sanityCheckDistance = calculateSanityCheckDistance(); // Set an initial sanity check distance
     ap.sanityViolationS = 0.0f;
@@ -691,8 +751,8 @@ static bool sanityViolationExpired(void)
     }
     disableYawControl();
     setYawDisableReason(2);
-    autopilotAngle[AI_ROLL]  = 0.0f; // Level out
-    autopilotAngle[AI_PITCH] = 0.0f;
+    hoverAngle[AI_ROLL]  = 0.0f; // Level out
+    hoverAngle[AI_PITCH] = 0.0f;
     handlepositionControlFailure();
     return false; // Return failure, allow angle mode control, and show pos hold fail message in OSD
 }
@@ -705,13 +765,19 @@ static bool sanityViolationExpired(void)
 void sticksSetTargetVelocity(void)
 {
     // full stick maps to maxVelocity; the rates can change between flights, so scale per loop
+#if ENABLE_TAILSITTER
+    const vector2_t stick = tailsitterPilotTilt();
+    const float stickPitch = stick.y * autopilotConfig()->maxVelocity;
+    const float stickRoll = stick.x * autopilotConfig()->maxVelocity;
+#else
     const float velocityGainPitch = autopilotConfig()->maxVelocity / getMaxRcRate(PITCH);
     const float velocityGainRoll  = autopilotConfig()->maxVelocity / getMaxRcRate(ROLL);
 
     const float stickPitch = getSetpointRate(PITCH) * velocityGainPitch;
     const float stickRoll  = getSetpointRate(ROLL)  * velocityGainRoll;
 
-    const float headingRad = DECIDEGREES_TO_RADIANS(attitude.values.yaw);
+#endif
+    const float headingRad = DECIDEGREES_TO_RADIANS(imuControlAttitude().values.yaw);
     const float cosYaw = cosf(headingRad);
     const float sinYaw = sinf(headingRad);
     targetVelocity.v[EF_NORTH] = (stickPitch * cosYaw) - (stickRoll * sinYaw);
@@ -723,7 +789,7 @@ void autopilotSetYawRateLimit(float rateLimitDps)
     apYawRateLimitDps = rateLimitDps;
 }
 
-// updateYawControl() only runs while positionControl() is being called, so the mode
+// updateYawControl() only runs while hoverPositionControl() is being called, so the mode
 // that stops calling it must clear the yaw state - otherwise autopilotYawControlActive()
 // stays true and rc.c keeps injecting the last rate.
 void autopilotDisableYawControl(void)
@@ -732,11 +798,12 @@ void autopilotDisableYawControl(void)
     setYawDisableReason(3);
 }
 
-float autopilotGetYawRate(void)
+float hoverYawRate(void)
 {
     return apYawRateDps;
 }
 
+#ifndef USE_WING
 bool autopilotYawControlActive(void)
 {
     // apYawActive is refreshed by a 100 Hz task while the rate it produces is consumed
@@ -750,6 +817,7 @@ bool autopilotYawControlActive(void)
             || FLIGHT_MODE(MAG_MODE)
             || FLIGHT_MODE(GPS_RESCUE_MODE));
 }
+#endif
 static void disableYawControl(void)
 {
     apYawActive = false;
@@ -822,9 +890,17 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
         return;
     }
 
+#if ENABLE_TAILSITTER
+    const bool rescueYawActive = false;
+    const bool holdYawActive = FLIGHT_MODE(AUTOPILOT_MODE) || (tailsitterPilotHold() && FLIGHT_MODE(POS_HOLD_MODE));
+    // Wind can push the aircraft off a landing point after the navigator has completed it.
+    const bool windLanding = hoverWindTurnActive() && tailsitterLandingActive();
+    const bool navYawActive = FLIGHT_MODE(AUTOPILOT_MODE) && (ap.navActive || windLanding);
+#else
     const bool rescueYawActive = FLIGHT_MODE(GPS_RESCUE_MODE);
-    const bool navYawActive = FLIGHT_MODE(AUTOPILOT_MODE) && ap.navActive;
     const bool holdYawActive = FLIGHT_MODE(POS_HOLD_MODE) || FLIGHT_MODE(MAG_MODE) || FLIGHT_MODE(AUTOPILOT_MODE);
+    const bool navYawActive = FLIGHT_MODE(AUTOPILOT_MODE) && ap.navActive;
+#endif
 
     if (!rescueYawActive && !holdYawActive) {
         disableYawControl();
@@ -842,15 +918,22 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
         return;
     }
 
-    const float headingDeg = attitude.values.yaw * 0.1f;
+    float headingDeg = imuControlAttitude().values.yaw * 0.1f;
     float desiredHeadingDeg = 0.0f;
     bool haveDesiredHeading = false;
 
     if (rescueYawActive) {
         desiredHeadingDeg = apExternalYawTargetDeg;
         haveDesiredHeading = true;
+#if ENABLE_TAILSITTER && ENABLE_RESCUE_PLAN
+    } else if (FLIGHT_MODE(AUTOPILOT_MODE) && flightPlanNavRescueBearing(&desiredHeadingDeg)) {
+        // A completed climb or an already dispatched wing line has no active hover point.
+        // Discard any earlier launch or drift override. The rescue bearing is live only.
+        apNavHeadingSource = NAV_HEADING_DEFAULT;
+        haveDesiredHeading = true;
+#endif
     } else if (navYawActive) {
-        if (apNavHeadingOverrideValid) {
+        if (apNavHeadingSource != NAV_HEADING_DEFAULT) {
             desiredHeadingDeg = apNavHeadingOverrideDeg;
             haveDesiredHeading = true;
         } else {
@@ -872,6 +955,13 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
     }
 
     if (haveDesiredHeading) {
+#if ENABLE_TAILSITTER
+        // Course and target bearings refer to the pilot's forward axis.
+        // Launch and drift overrides already refer to the physical frame.
+        if (apNavHeadingSource == NAV_HEADING_DEFAULT) {
+            headingDeg = imuPilotAttitude().values.yaw * 0.1f;
+        }
+#endif
         apYawHoldHeadingValid = false; // capture current heading when hold resumes
     } else {
         // Heading hold. The pilot's yaw stick outranks the hold: past ap_stick_deadband
@@ -923,7 +1013,7 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
 #ifdef USE_GPS
     DEBUG_SET(DEBUG_GPS_RESCUE_HEADING, 1, gpsSol.groundCourse);              //!< GPS Ground Course [unit:0.1deg]
 #endif
-    DEBUG_SET(DEBUG_GPS_RESCUE_HEADING, 2, attitude.values.yaw);              //!< Yaw Attitude [unit:0.1deg]
+    DEBUG_SET(DEBUG_GPS_RESCUE_HEADING, 2, imuControlAttitude().values.yaw);              //!< Yaw Attitude [unit:0.1deg]
     DEBUG_SET(DEBUG_GPS_RESCUE_HEADING, 3, lrintf(desiredHeadingDeg));        //!< Direction To Home [unit:deg]
     DEBUG_SET(DEBUG_GPS_RESCUE_HEADING, 4, lrintf(headingDeg));               //!< Aircraft Heading [unit:deg]
 
@@ -935,10 +1025,11 @@ static void updateYawControl(float dt, const positionEstimate3d_t *est)
 }
 
 // TASK_MAGHOLD. Heading hold with no position control behind it: the MAG_MODE switch on
-// its own, which needs only a compass. positionControl() already drives the yaw
+// its own, which needs only a compass. hoverPositionControl() already drives the yaw
 // controller whenever position hold or a rescue is running, so stand aside then -
 // running updateYawControl() twice in a cycle would double the engage ramp and the gyro
 // damping. When nothing wants yaw control this stands it down, every cycle.
+#ifndef USE_WING
 void updateHeadingHold(timeUs_t currentTimeUs)
 {
     UNUSED(currentTimeUs);
@@ -949,6 +1040,7 @@ void updateHeadingHold(timeUs_t currentTimeUs)
     const float dt = US_TO_INTERVAL(autopilotTaskIntervalUs(TASK_PERIOD_HZ(HEADING_HOLD_TASK_RATE_HZ)));
     updateYawControl(dt, positionEstimatorGetEstimate());
 }
+#endif
 
 static void xyProcessTransitions(void)
 {
@@ -1222,7 +1314,7 @@ static xyStepResult_e xySettledHoldUpdate(float dt, const vector2_t *currentPosi
     return XY_CONTINUE;
 }
 
-bool positionControl(void)
+bool hoverPositionControl(void)
 {
 
     const positionEstimate3d_t *est = positionEstimatorGetEstimate();
@@ -1259,8 +1351,8 @@ bool positionControl(void)
         wasNavActive = false;
         disableYawControl();
         setYawDisableReason(11);
-        autopilotAngle[AI_ROLL]  = 0.0f;
-        autopilotAngle[AI_PITCH] = headingRecoveryPitchDeg;
+        hoverAngle[AI_ROLL]  = 0.0f;
+        hoverAngle[AI_PITCH] = headingRecoveryPitchDeg;
         apStatusFlags |= AP_STATUS_FORCE_PITCH_FWD;
         DEBUG_SET(DEBUG_AUTOPILOT_PID, 7, apStatusFlags);   //!< Status Flags [flags:Nav Active|Anchor Off|Abort Nav|Position Held|Sticks Active|Braking|Control Failure|Force Pitch Fwd|Sensors Not Ok]
         DEBUG_SET(DEBUG_AUTOPILOT_STOP, 6, apStatusFlags);  //!< Status Flags [flags:Nav Active|Anchor Off|Abort Nav|Position Held|Sticks Active|Braking|Control Failure|Force Pitch Fwd|Sensors Not Ok]
@@ -1282,6 +1374,9 @@ bool positionControl(void)
     // detector and the braking-phase sanity fence. "Slowing" is speed below its
     // own average (judged before the average absorbs the new sample): brake
     // physics (distance grows while speed falls) versus a flyaway (speed held).
+#if ENABLE_TAILSITTER
+    ap.navActive = ap.navActive && FLIGHT_MODE(AUTOPILOT_MODE) && positionNavGetActiveCommand()->track == NAV_TRACK_POINT;
+#endif
     ap.speedXY = vector2Norm(&velocity);
     DEBUG_SET(DEBUG_GPS_RESCUE_TRACKING, 0, lrintf(ap.speedXY));         //!< Ground Speed [unit:cm/s]
 
@@ -1295,6 +1390,7 @@ bool positionControl(void)
         ap.navPointValid = false;   // a later approach is acquired afresh
     }
 
+    bool station = false;
     xyStepResult_e stepResult;
     switch (ap.mode) {
     case XY_MODE_NAV_TRACK:
@@ -1318,6 +1414,18 @@ bool positionControl(void)
     case XY_MODE_SETTLED_HOLD:
     default:
         stepResult = xySettledHoldUpdate(dt, &currentPosition);
+#if ENABLE_TAILSITTER
+        if (FLIGHT_MODE(AUTOPILOT_MODE) && positionNavHasActiveTarget() && positionNavTargetReached()) {
+            const positionNavCommand_t *cmd = positionNavGetActiveCommand();
+            if (cmd->track == NAV_TRACK_POINT) {
+                targetPosition = (vector2_t){{ cmd->targetPosEfM.x * 100.0f, cmd->targetPosEfM.y * 100.0f }};
+                station = cmd->fixedTarget && !cmd->velocityFfValid && xyPid.Ki > 0.0f;
+                if (!station) {
+                    ap.iPolicy = I_ZERO;
+                }
+            }
+        }
+#endif
         break;
     }
 
@@ -1379,7 +1487,10 @@ bool positionControl(void)
         // Integral of the distance error, governed by the integral policy.
         switch (ap.iPolicy) {
         case I_ACCUMULATE:
-            distanceErrorIntegral.v[axis] += distanceError.v[axis] * dt;
+            // At the lean limit a station correction may unwind, but not grow.
+            if (!station || !wasAngleSaturated || distanceError.v[axis] * distanceErrorIntegral.v[axis] < 0.0f) {
+                distanceErrorIntegral.v[axis] += distanceError.v[axis] * dt;
+            }
             break;
         case I_ZERO:
             distanceErrorIntegral.v[axis] = 0.0f;
@@ -1388,7 +1499,9 @@ bool positionControl(void)
         default:
             break;
         }
-        distanceErrorIntegral.v[axis] = constrainf(distanceErrorIntegral.v[axis], -POSITION_I_LIMIT, POSITION_I_LIMIT);
+        if (!station) {
+            distanceErrorIntegral.v[axis] = constrainf(distanceErrorIntegral.v[axis], -POSITION_I_LIMIT, POSITION_I_LIMIT);
+        }
 
         // Feedforward driver: the rate of change of the target velocity, which
         // the RC smoothing behind getSetpointRate() shapes while the pilot is
@@ -1411,6 +1524,17 @@ bool positionControl(void)
         // tunable acceleration feedforward.
         pidF.v[axis] = targetVelocity.v[axis] * xyPid.Kd * brakeBoost + targetVelDelta * xyPid.Kf;
     } // End for loop
+
+    // A vertical wing can need most of its lean to stand still. Limit the
+    // trim vector by that authority, independent of the compass heading.
+    if (station) {
+        const float trim = vector2Norm(&pidI);
+        if (trim > ap.maxAngle) {
+            const float scale = ap.maxAngle / trim;
+            vector2Scale(&distanceErrorIntegral, &distanceErrorIntegral, scale);
+            vector2Scale(&pidI, &pidI, scale);
+        }
+    }
 
     // Buildup clamp: only in the anchor-off fallback, where the velocity-error
     // drive (D + F = Kd*velocityError plus the accel feedforward) itself carries
@@ -1448,7 +1572,7 @@ bool positionControl(void)
     }
 
     // Rotation from Earth Frame to Body Frame
-    const float headingRad = DECIDEGREES_TO_RADIANS(attitude.values.yaw);
+    const float headingRad = DECIDEGREES_TO_RADIANS(imuControlAttitude().values.yaw);
     vector2_t headingV;
     vector2_t angleV;
 
@@ -1468,8 +1592,8 @@ bool positionControl(void)
         vector2Scale(&angleV, &angleV, scale);
     }
 
-    autopilotAngle[AI_ROLL]  = -angleV.v[AI_ROLL];
-    autopilotAngle[AI_PITCH] =  angleV.v[AI_PITCH];
+    hoverAngle[AI_ROLL]  = -angleV.v[AI_ROLL];
+    hoverAngle[AI_PITCH] =  angleV.v[AI_PITCH];
 
     // Operational bits track this loop's live state; the latched failure bits
     // survive until the recovery point above clears them (or the next failure
@@ -1498,8 +1622,8 @@ bool positionControl(void)
     DEBUG_SET(DEBUG_AUTOPILOT_STOP, 1, lrintf(velocityError.v[EF_NORTH]));            //!< Velocity Error North [unit:cm/s]
     DEBUG_SET(DEBUG_AUTOPILOT_STOP, 2, lrintf(pidSumVectorEF.v[EF_EAST] * 10));       //!< PID Sum East [unit:0.1deg]
     DEBUG_SET(DEBUG_AUTOPILOT_STOP, 3, lrintf(pidSumVectorEF.v[EF_NORTH] * 10));      //!< PID Sum North [unit:0.1deg]
-    DEBUG_SET(DEBUG_AUTOPILOT_STOP, 4, lrintf(autopilotAngle[AI_ROLL] * 10));         //!< Roll Angle Command [unit:0.1deg]
-    DEBUG_SET(DEBUG_AUTOPILOT_STOP, 5, lrintf(autopilotAngle[AI_PITCH] * 10));        //!< Pitch Angle Command [unit:0.1deg]
+    DEBUG_SET(DEBUG_AUTOPILOT_STOP, 4, lrintf(hoverAngle[AI_ROLL] * 10));         //!< Roll Angle Command [unit:0.1deg]
+    DEBUG_SET(DEBUG_AUTOPILOT_STOP, 5, lrintf(hoverAngle[AI_PITCH] * 10));        //!< Pitch Angle Command [unit:0.1deg]
     DEBUG_SET(DEBUG_AUTOPILOT_STOP, 6, apStatusFlags);  //!< Status Flags [flags:Nav Active|Anchor Off|Abort Nav|Position Held|Sticks Active|Braking|Control Failure|Force Pitch Fwd|Sensors Not Ok]
     DEBUG_SET(DEBUG_AUTOPILOT_STOP, 7, brakingTimeDebug());  //!< Braking Time [unit:0.01s]
 
@@ -1532,14 +1656,15 @@ bool positionControl(void)
     return true;
 }
 
+#ifndef USE_WING
 bool isBelowLandingAltitude(void)
 {
     return getAltitudeCmControl() < 100.0f * autopilotConfig()->landingAltitudeM;
 }
+#endif
 
 #define LANDING_PROFILE_LOW_CM      1000.0f
 #define LANDING_PROFILE_HIGH_CM     5000.0f
-#define LANDING_REQUEST_TIMEOUT_US  100000
 
 static float landingDescentRateCmS(const landingProfile_t *profile, float altitudeCm)
 {
@@ -1562,6 +1687,11 @@ float autopilotLandingTargetAltitudeCm(void)
     return landing.targetAltitudeCm;
 }
 
+float autopilotLandingRateCmS(void)
+{
+    return landing.rateCmS;
+}
+
 void autopilotLand(const landingProfile_t *profile, float startAltitudeCm, timeUs_t taskIntervalUs)
 {
     if (!autopilotIsLanding()) {
@@ -1570,16 +1700,25 @@ void autopilotLand(const landingProfile_t *profile, float startAltitudeCm, timeU
     landing.requested = true;
     landing.lastRequestUs = micros();
 
-    const float rateCmS = landingDescentRateCmS(profile, landing.targetAltitudeCm);
+    float clearanceCm = landing.targetAltitudeCm;
+#if ENABLE_TAILSITTER
+    clearanceCm -= tailsitterLandingGroundCm();
+#endif
+    float rateCmS = landingDescentRateCmS(profile, clearanceCm);
+#if ENABLE_TAILSITTER
+    rateCmS = tailsitterSinkLimitCmS(rateCmS);
+#endif
+    landing.rateCmS = rateCmS;
     landing.targetAltitudeCm -= rateCmS * US_TO_INTERVAL(taskIntervalUs);
     runAltitudeControl(landing.targetAltitudeCm, taskIntervalUs, -rateCmS, profile->maxRateCmS);
 }
 
-float getAutopilotThrottle(void)
+float hoverThrottle(void)
 {
     return throttleOut;
 }
 
+#ifndef USE_WING
 bool autopilotAltitudeControlAvailable(void)
 {
     return true;
@@ -1595,4 +1734,45 @@ bool autopilotThrottleValid(void)
     return true;
 }
 
-#endif // !USE_WING
+void autopilotInit(void)
+{
+    hoverControlInit();
+}
+
+void resetAltitudeControl(void)
+{
+    hoverResetAltitude();
+}
+
+void altitudeControl(float targetAltitudeCm, timeUs_t taskIntervalUs, float targetAltitudeVelCmS, float velLimitCmS)
+{
+    hoverAltitudeControl(targetAltitudeCm, taskIntervalUs, targetAltitudeVelCmS, velLimitCmS);
+}
+
+void resetPositionControl(unsigned taskRateHz)
+{
+    UNUSED(taskRateHz);
+    hoverResetPosition();
+}
+
+void setSticksActiveStatus(bool areSticksActive)
+{
+    hoverSetSticksActive(areSticksActive);
+}
+
+bool positionControl(void)
+{
+    return hoverPositionControl();
+}
+
+float autopilotGetYawRate(void)
+{
+    return hoverYawRate();
+}
+
+float getAutopilotThrottle(void)
+{
+    return hoverThrottle();
+}
+#endif
+#endif

@@ -33,6 +33,7 @@
 #include "flight/autopilot.h"
 #include "flight/failsafe.h"
 #include "flight/flight_plan_nav.h"
+#include "flight/hover_sticks.h"
 #include "flight/position.h"
 #include "flight/position_estimator.h"
 #include "flight/position_nav.h"
@@ -119,16 +120,7 @@ static void altHoldUpdateTargetAltitude(timeUs_t taskIntervalUs)
     float stickFactor = 0.0f;
 
     if (altHold.allowStickAdjustment && !failsafeIsActive() && calculateThrottleStatus() != THROTTLE_LOW) {
-        const float rcThrottle = rcCommand[THROTTLE];
-        const float hoverThrottle = rcUsToThrottle(autopilotGetEffectiveHoverThrottlePwm());
-        const float lowThreshold = hoverThrottle - altHold.deadband * hoverThrottle;
-        const float highThreshold = hoverThrottle + altHold.deadband * (1.0f - hoverThrottle);
-
-        if (rcThrottle < lowThreshold) {
-            stickFactor = scaleRangef(rcThrottle, 0.0f, lowThreshold, -1.0f, 0.0f);
-        } else if (rcThrottle > highThreshold) {
-            stickFactor = scaleRangef(rcThrottle, highThreshold, 1.0f, 0.0f, 1.0f);
-        }
+        stickFactor = hoverClimbStick(rcCommand[THROTTLE], rcUsToThrottle(autopilotGetEffectiveHoverThrottlePwm()), altHold.deadband);
     }
     // StickFactor is a multiplier for maxClimbRate, based on throttle position, that sets the ascend or descend velocity
     // is zero at zero throttle and within the deadband, meaning no requested change in altitude
@@ -140,13 +132,7 @@ static void altHoldUpdateTargetAltitude(timeUs_t taskIntervalUs)
 
     const float maxClimbRate = altHold.maxClimbRate;
     altHold.targetVelocity = stickFactor * maxClimbRate;
-    // prevent pilot altitude adjustments from moving the target altitude so far away from current altitude
-    // that it might be difficult to get back to a similar target altitude in a reasonable time.
-    // the altitude target cannot be moved to a location that cannot be reached in 1s at maxClimbRate
-    // this constrains the P and I response to user target changes, but not D of F responses
-    if (fabsf(getAltitudeCmControl() - altHold.targetAltitudeCm) < maxClimbRate * 1.0f /* s */) {
-        altHold.targetAltitudeCm += altHold.targetVelocity * US_TO_INTERVAL(taskIntervalUs);
-    }
+    hoverAdvanceAltitude(&altHold.targetAltitudeCm, getAltitudeCmControl(), altHold.targetVelocity, maxClimbRate, US_TO_INTERVAL(taskIntervalUs));
 }
 
 // The landing alt hold is flying, if any: a flight plan landing, a commanded emergency
