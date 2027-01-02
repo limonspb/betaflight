@@ -35,6 +35,7 @@
 #include "config/config_streamer_impl.h"
 
 #include "pg/pg.h"
+#include "pg/pg_ids.h"
 #include "config/config.h"
 
 #ifdef CONFIG_IN_SDCARD
@@ -409,6 +410,7 @@ size_t getEEPROMStorageSize(void)
 // this function assumes that EEPROM content is valid
 static const configRecord_t *findEEPROM(const pgRegistry_t *reg, configRecordFlags_e classification)
 {
+    const configRecord_t *legacy = NULL;
     const uint8_t *p = (const uint8_t*)&__config_start;
     p += sizeof(configHeader_t);             // skip header
     while (true) {
@@ -420,10 +422,18 @@ static const configRecord_t *findEEPROM(const pgRegistry_t *reg, configRecordFla
         if (pgN(reg) == record->pgn
             && (record->flags & CR_CLASSIFICATION_MASK) == classification)
             return record;
+#if ENABLE_TAILSITTER
+        // Earlier fork builds used 573 for tailsitter v2. HX711 uses 573 at version 0.
+        // Prefer the current record even when it appears later in the image.
+        if (pgN(reg) == PG_TAILSITTER_CONFIG && record->pgn == 573 && record->version == 2
+            && (record->flags & CR_CLASSIFICATION_MASK) == classification
+            && record->size >= sizeof(*record) + 6 && record->size <= sizeof(*record) + 21) {
+            legacy = record;
+        }
+#endif
         p += record->size;
     }
-    // record not found
-    return NULL;
+    return legacy;
 }
 
 // Initialize all PG records from EEPROM.
