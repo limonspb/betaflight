@@ -2228,7 +2228,6 @@ const clivalue_t valueTable[] = {
 // PG_AUTOPILOT
 #if ENABLE_TAILSITTER
     { PARAM_NAME_AP_VTOL_TRANSITION_DISTANCE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, VTOL_TRANSITION_DISTANCE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, vtolTransitionDistanceM) },
-    { PARAM_NAME_AP_TAILSITTER_CRASH_ANGLE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_CRASH_ANGLE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, crashAngleDeg) },
     { PARAM_NAME_AP_TAILSITTER_THROTTLE_FLOOR, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_THROTTLE_FLOOR_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, throttleFloorPercent) },
     { PARAM_NAME_AP_TAILSITTER_MAX_SINK_RATE, VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = { 0, TAILSITTER_MAX_SINK_RATE_MAX }, PG_TAILSITTER_CONFIG, offsetof(tailsitterConfig_t, maxSinkRate) },
 #endif

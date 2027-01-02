@@ -39,7 +39,6 @@
 #define TAILSITTER_RATE_TO_CRUISE_MAX 180
 #define TAILSITTER_THROTTLE_FLOOR_MAX 100
 #define TAILSITTER_MAX_SINK_RATE_MAX 200
-#define TAILSITTER_CRASH_ANGLE_MAX 90
 #define VTOL_TRANSITION_DISTANCE_MAX 200
 
 typedef enum {
@@ -57,8 +56,7 @@ typedef struct tailsitterConfig_s {
     uint8_t pilotOrientation;
     uint8_t legacyVtolLand; // The old default ON did not imply an opt-in.
     uint8_t legacyMinThrottlePercent;
-    uint8_t crashAngleDeg;
-    uint8_t reserved[7]; // Former navigation gains in longer v2 records.
+    uint8_t reserved[8]; // Former crash angle and navigation gains in v2 records.
     uint8_t vtolTransitionDistanceM;
     uint8_t gpsRescueVtolLand;
     uint8_t knifeEdgeAngleDeg;

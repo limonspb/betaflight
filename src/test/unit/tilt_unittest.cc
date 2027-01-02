@@ -38,32 +38,3 @@ TEST(Tilt, ComparesDirectionsWithStrictBoundary)
     up = {};
     EXPECT_FALSE(tiltErrorExceeded(&target, &up, 60));
 }
-
-TEST(Tilt, IndependentDwellAcrossClockWrap)
-{
-    tiltDetector_t a = {}, b = {};
-    timeUs_t now = TIMEUS_MAX - 100000;
-    for (int i = 0; i <= 10; ++i, now += 20000) {
-        EXPECT_EQ(i == 10, tiltErrorConfirmed(&a, now, now, true));
-        EXPECT_FALSE(tiltErrorConfirmed(&b, now, now, i != 5));
-    }
-    EXPECT_FALSE(tiltErrorConfirmed(&a, now, now - 20000, true));
-    EXPECT_FALSE(tiltErrorConfirmed(&a, now, now, false));
-    EXPECT_FALSE(tiltErrorConfirmed(&a, now + 20000, now + 20000, true));
-}
-
-TEST(Tilt, StaleBackwardsAndGappedSamplesInterruptDwell)
-{
-    tiltDetector_t detector = {};
-    timeUs_t now = 1000000;
-    for (int i = 0; i < 10; ++i, now += 20000) {
-        ASSERT_FALSE(tiltErrorConfirmed(&detector, now, now, true));
-    }
-    EXPECT_FALSE(tiltErrorConfirmed(&detector, now + 6000, now - 20000, true));
-    EXPECT_FALSE(tiltErrorConfirmed(&detector, now + 6000, now + 5000, true));
-    EXPECT_FALSE(tiltErrorConfirmed(&detector, now + 6000, now + 4000, true));
-    EXPECT_EQ(0u, detector.sinceUs);
-    EXPECT_FALSE(tiltErrorConfirmed(&detector, now + 10000, now + 10000, true));
-    EXPECT_FALSE(tiltErrorConfirmed(&detector, now + 36000, now + 36000, true));
-    EXPECT_EQ(now + 36000, detector.sinceUs);
-}

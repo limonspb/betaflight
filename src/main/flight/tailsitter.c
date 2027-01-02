@@ -469,13 +469,6 @@ bool tailsitterHoverControlled(timeUs_t now)
     return !pilotLinkGap();
 }
 
-bool tailsitterTiltExceeded(timeUs_t now, uint8_t degrees)
-{
-    vector3_t up;
-    return (uint32_t)cmpTimeUs(now, ts.lastUpdate) <= TILT_SAMPLE_GAP_US
-        && accelerometerReady(now) && imuReadUp(now, &up) && tiltErrorExceeded(&ts.targetUp, &up, degrees);
-}
-
 static bool tiltRateSettled(const vector3_t *up)
 {
     const vector3_t rates = {.x = gyro.gyroADCf[X], .y = gyro.gyroADCf[Y], .z = gyro.gyroADCf[Z]};

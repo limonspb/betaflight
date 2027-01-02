@@ -71,7 +71,6 @@ void tailsitterSetNav(timeUs_t now, bool hover, float rollDeg, float pitchDeg, f
 void tailsitterClearNav(void);
 bool tailsitterInHover(void);
 bool tailsitterHoverControlled(timeUs_t now);
-bool tailsitterTiltExceeded(timeUs_t now, uint8_t degrees);
 bool tailsitterInCruise(void);
 bool tailsitterTransitionTarget(bool *hover);
 bool tailsitterNavFailed(void);

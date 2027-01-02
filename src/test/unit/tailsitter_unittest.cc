@@ -1191,38 +1191,21 @@ TEST_F(TailsitterTest, GuidanceGapFreezesTheAutomaticReference)
     EXPECT_NEAR(tilt, tailsitterReferenceAngleDeg(), .5f);
 }
 
-TEST_F(TailsitterTest, TiltUsesTrimAndLimitedCommandWithoutYawOrExtraStick)
+TEST_F(TailsitterTest, NavigationKeepsCorrectingLargeHoverErrors)
 {
-    ASSERT_EQ(70, tailsitterConfig()->crashAngleDeg);
-    tailsitterConfigMutable()->thrustTrimDeg = 7;
-    tailsitterConfigMutable()->hoverAngleDeg = 15;
     armHover();
     flightModeFlags = ALT_HOLD_MODE | AUTOPILOT_MODE;
-    stick[FD_PITCH] = rcData[FD_PITCH] = 0.6f;
-    tailsitterSetNav(now, true, 0, 30, 180, 0.5f);
+    orient(10);
+    for (int i = 0; i < 50; ++i) {
+        tailsitterSetNav(now, true, 0, 0, 0, 0.5f);
+        step();
+        ASSERT_TRUE(command.navigation);
+        EXPECT_LT(command.rate.y, 0);
+    }
+    orient(90);
+    tailsitterSetNav(now, true, 0, 0, 0, 0.5f);
     step();
-    ASSERT_TRUE(command.navigation);
-    orient(98); // 83 degrees plus the limited 15 degree pitch command.
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 1));
-    orient(53.01f);
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 45));
-    orient(53);
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 45));
-    orient(52.99f);
-    EXPECT_TRUE(tailsitterTiltExceeded(now, 45));
-    orient(38);
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 60));
-    orient(37.99f);
-    EXPECT_TRUE(tailsitterTiltExceeded(now, 60));
-    orient(28);
-    EXPECT_FALSE(tailsitterTiltExceeded(now, tailsitterConfig()->crashAngleDeg));
-    orient(27.99f);
-    EXPECT_TRUE(tailsitterTiltExceeded(now, tailsitterConfig()->crashAngleDeg));
-    validImu = false;
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 45));
-    validImu = true;
-    rMat.m[NWU_U][X] = NAN;
-    EXPECT_FALSE(tailsitterTiltExceeded(now, 45));
+    EXPECT_NEAR(command.rate.y, 0, 0.1f);
 }
 
 TEST_F(TailsitterTest, MissionIgnoresStickExcursionsAndLevelsThroughMissingGuidance)
@@ -1701,24 +1684,6 @@ TEST_F(TailsitterTest, PreviousLayoutResetsAndOrientationRoundTrips)
     }
 }
 
-TEST_F(TailsitterTest, CrashAngleResetAndSavedValues)
-{
-    const pgRegistry_t *group = pgFind(PG_TAILSITTER_CONFIG);
-    ASSERT_NE(nullptr, group);
-    tailsitterConfigMutable()->crashAngleDeg = 0;
-    pgReset(group);
-    EXPECT_EQ(tailsitterConfig()->crashAngleDeg, 70);
-    uint8_t saved[sizeof(tailsitterConfig_t)];
-    for (int value : {0, 45, 60, 70, 90}) {
-        tailsitterConfigMutable()->crashAngleDeg = value;
-        ASSERT_EQ(sizeof(saved), pgStore(group, saved, sizeof(saved)));
-        pgReset(group);
-        ASSERT_TRUE(pgLoad(group, saved, sizeof(saved), pgVersion(group)));
-        validateTailsitterConfig();
-        EXPECT_EQ(tailsitterConfig()->crashAngleDeg, value);
-    }
-}
-
 TEST_F(TailsitterTest, ManualConfigLoadsWithDefaultNavigationSettings)
 {
     const uint8_t saved[] = {7, 25, 25, 30, 12, TAILSITTER_LEFT_WING};
@@ -1726,7 +1691,6 @@ TEST_F(TailsitterTest, ManualConfigLoadsWithDefaultNavigationSettings)
     ASSERT_NE(nullptr, group);
     ASSERT_TRUE(pgLoad(group, saved, sizeof(saved), 2));
     EXPECT_EQ(tailsitterConfig()->pilotOrientation, TAILSITTER_LEFT_WING);
-    EXPECT_EQ(tailsitterConfig()->crashAngleDeg, 70);
     EXPECT_EQ(tailsitterConfig()->gpsRescueVtolLand, 0);
     EXPECT_EQ(tailsitterConfig()->legacyMinThrottlePercent, 65);
     EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 15);
@@ -1745,7 +1709,6 @@ TEST_F(TailsitterTest, V2RecordKeepsTuneWithoutOptingIntoVerticalLanding)
         EXPECT_EQ(tailsitterConfig()->legacyMinThrottlePercent, 55);
         EXPECT_EQ(tailsitterConfig()->throttleFloorPercent, 15);
         EXPECT_EQ(tailsitterConfig()->maxSinkRate, 20);
-        EXPECT_EQ(tailsitterConfig()->crashAngleDeg, 60);
         EXPECT_EQ(tailsitterConfig()->vtolTransitionDistanceM, 30);
     }
 }

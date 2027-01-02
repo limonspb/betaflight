@@ -203,13 +203,9 @@
 #define FP_PATTERN_START_SPEED_MPS  1.5f
 #define FP_PATTERN_START_TIMEOUT_US 5000000u
 
-// The rescue sheds its return speed at altitude from the descent distance out, at no harder than
-// this, and only starts down once this close to home: a descent begun further out reaches the
-// ground before the craft does. Inside the still radius the descent stops chasing home and comes
-// straight down: wind and a wandering position estimate would otherwise walk the last stretch
-// around the landing spot. The craft lands about this far off, so it is no wider than that wander.
+// Rescue slows at altitude from the configured descent distance. Inside the still radius,
+// descend straight down so wind and position noise do not move the landing point.
 #define FP_RESCUE_SLOWDOWN_MAX_DECEL_MPS2 1.5f
-#define FP_RESCUE_DESCENT_START_M         5.0f
 #define FP_RESCUE_LAND_STILL_RADIUS_M     0.3f
 
 // The rescue's first leg stops the craft where it will come to rest, to climb there or, near home,

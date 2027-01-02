@@ -1148,11 +1148,6 @@ void imuQuaternionHeadfreeTransformVectorEarthToBody(vector3_t *v)
 }
 
 #if ENABLE_TAILSITTER
-timeUs_t imuAttitudeSampleTimeUs(void)
-{
-    return attitudeSampleUs;
-}
-
 bool imuAttitudeIsFresh(timeUs_t now)
 {
     // A sample can arrive just after the scheduler timestamps the task.

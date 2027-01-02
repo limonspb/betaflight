@@ -39,7 +39,6 @@ bool tailsitterLandingLocal(bool active, timeUs_t now, float *altitudeCm, float 
 void tailsitterLandingPositionLost(timeUs_t now);
 tailsitterLandingStatus_e tailsitterLandingUpdate(timeUs_t now, float groundM, float rateMps, float *altitudeM);
 bool tailsitterLandingDescending(timeUs_t now);
-bool tailsitterLandingCrash(timeUs_t now, bool throttleRaised);
 float tailsitterLandingGroundCm(void);
 float tailsitterLandingRateCmS(void);
 void tailsitterLandingEmergency(void);

@@ -38,13 +38,9 @@
 #include "flight/position_estimator.h"
 #include "flight/tailsitter.h"
 #include "flight/tailsitter_landing.h"
-#include "flight/tilt.h"
-#include "pg/tailsitter.h"
-#include "sensors/acceleration.h"
 
 static struct {
     landingDetector_t touchdown;
-    tiltDetector_t tilt;
     timeUs_t estimateUs;
     float rateCmS;
     float groundCm;
@@ -60,7 +56,6 @@ void tailsitterLandingReset(void)
 
 void tailsitterLandingEmergency(void)
 {
-    landing.tilt.sinceUs = 0;
     landing.emergency = true;
     landing.braking = false;
 }
@@ -83,7 +78,6 @@ float tailsitterLandingRateCmS(void)
 void tailsitterLandingPositionLost(timeUs_t now)
 {
     landing.touchdown = (landingDetector_t){0};
-    landing.tilt.sinceUs = 0;
     landing.rateCmS = 0;
     landing.estimateUs = now - LANDING_REQUEST_TIMEOUT_US;
 }
@@ -103,22 +97,6 @@ static bool descentRequested(void)
 bool tailsitterLandingDescending(timeUs_t now)
 {
     return descentRequested() && landingRequestCurrent(now);
-}
-
-bool tailsitterLandingCrash(timeUs_t now, bool throttleRaised)
-{
-    const uint8_t limit = tailsitterConfig()->crashAngleDeg;
-    const timeUs_t sample = imuAttitudeSampleTimeUs();
-    // Only the tilt check can span landing brakes and the full descent height.
-    if (!limit || !throttleRaised || !(descentRequested() || landing.braking)
-        || !landingRequestCurrent(now)
-        || !tiltSampleFresh(now, acc.lastSampleUs)) {
-        landing.tilt.sinceUs = 0;
-        return false;
-    }
-    // Avoid reading the attitude and evaluating the angle again on faster PID ticks.
-    const bool exceeded = sample != landing.tilt.sampleUs && tailsitterTiltExceeded(now, limit);
-    return tiltErrorConfirmed(&landing.tilt, now, sample, exceeded);
 }
 
 bool tailsitterLandingActive(void)

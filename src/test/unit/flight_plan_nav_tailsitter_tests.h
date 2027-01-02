@@ -279,6 +279,64 @@ TEST_F(FlightPlanNavTailsitterTest, RescueWithoutVerticalOptInUsesTheWingLanding
     EXPECT_EQ(0, g_disarmCalls);
 }
 
+TEST_F(FlightPlanNavTailsitterTest, RescueDescendsFromCurrentHeightWhileStillApproachingHome)
+{
+    craftAt(0, 20, 15);
+    startRescue();
+    ASSERT_TRUE(tailsitterPlanTransition());
+    g_hover = true;
+    tick();
+
+    setVelocity(0, -3);
+    g_estimate.velocity.v[ENU_U] = -120;
+    flyRescueTo(0, 5.1f, 12);
+    EXPECT_FALSE(flightPlanNavIsLanding());
+    flyRescueTo(0, 4, 12);
+    ASSERT_TRUE(flightPlanNavIsLanding());
+    expectTail(true, 0, 0, 12);
+
+    tick();
+    hoverTarget_t goal{};
+    ASSERT_TRUE(tailsitterPlanTarget(&goal));
+    EXPECT_TRUE(goal.holdXY);
+    EXPECT_TRUE(g_nav.active);
+    EXPECT_LT(goal.altitudeM, 12.0f);
+}
+
+TEST_F(FlightPlanNavTailsitterTest, RescueDescentRadiusIsIndependentOfMissionHoldRadius)
+{
+    autopilotConfigMutable()->waypointHoldRadius = 1000;
+    craftAt(0, 20, 15);
+    startRescue();
+    g_hover = true;
+    tick();
+    craftAt(0, 5.1f, 15);
+    runTicks(9);
+    EXPECT_FALSE(flightPlanNavIsLanding());
+    flyRescueTo(0, 5, 15);
+    EXPECT_TRUE(flightPlanNavIsLanding());
+}
+
+TEST_F(FlightPlanNavTailsitterTest, MissionReturnStillSettlesBeforeVerticalLanding)
+{
+    craftAt(0, 20, 15);
+    stateFlags = GPS_FIX | GPS_FIX_HOME;
+    addWaypoint(0, 0, WAYPOINT_TYPE_RTL);
+    flightPlanNavEngage();
+    ASSERT_FALSE(flightPlanNavIsRescuePlanActive());
+    g_hover = true;
+    tick();
+    expectTail(true, 0, 0, 15);
+    craftAt(0, 4, 15);
+    runTicks(9);
+    EXPECT_FALSE(flightPlanNavIsLanding());
+    craftAt(0, 0, 15);
+    tick();
+    EXPECT_FALSE(flightPlanNavIsLanding());
+    runTicks(7);
+    EXPECT_TRUE(flightPlanNavIsLanding());
+}
+
 TEST_F(FlightPlanNavTailsitterTest, RescueWithVerticalOptInUsesHomeAndPausesDescentWhenHeadingOrFixIsLost)
 {
     craftAt(0, 20, 15);

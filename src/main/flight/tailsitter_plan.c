@@ -596,6 +596,17 @@ tailsitterPlanEvent_e tailsitterPlanUpdate(timeUs_t now, float *remainingM)
         return TS_PLAN_WAIT;
     }
 
+    if (plan.leg == TS_LEG_CAPTURE && flightPlanNavIsRescuePlanActive()) {
+        // Keep flying the point command while descending from the actual arrival height.
+        if (positionNavHasActiveTarget() && est->isValidXY && floatIsFinite(height)
+            && distance <= FP_RESCUE_DESCENT_START_M) {
+            plan.altitudeM = height;
+            plan.leg = TS_LEG_HOVER;
+            return TS_PLAN_CAPTURED;
+        }
+        return TS_PLAN_WAIT;
+    }
+
     // A slow approach can spend the entire requested dwell inside the
     // arrival radius. Count station time only once the motion has died away.
     if (plan.selected && plan.leg != TS_LEG_CLIMB_OUT && positionNavHasActiveTarget() && !positionNavTargetReached()) {

@@ -2054,9 +2054,6 @@
     0x568e, // ap_vtol_transition_distance
 #endif
 #if !ENABLE_TAILSITTER
-    0x5fd5, // ap_tailsitter_crash_angle
-#endif
-#if !ENABLE_TAILSITTER
     0x83c4, // ap_tailsitter_throttle_floor
 #endif
 #if !ENABLE_TAILSITTER

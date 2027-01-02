@@ -78,10 +78,8 @@ extern "C" {
     bool tailsitterInHover(void) { return tailsitterActive(); }
     bool tailsitterHoverRequested(void) { return tailsitterActive(); }
     bool tailsitterHoverControlled(timeUs_t) { return tailsitterActive(); }
-    bool tailsitterTiltExceeded(timeUs_t, uint8_t) { return false; }
     bool tailsitterNavFailed(void) { return failed; }
     bool imuIsHeadingValid(void) { return true; }
-    timeUs_t imuAttitudeSampleTimeUs(void) { return micros(); }
     void imuSetTailsitterHeadingRecovery(bool) {}
     void tailsitterNavReset(void) { target = {}; }
     float tailsitterAutoThrottle(float throttle) { return throttle; }

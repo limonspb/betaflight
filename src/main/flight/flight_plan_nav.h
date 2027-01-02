@@ -32,6 +32,9 @@
 #include "flight/autopilot_wing.h"
 #endif
 
+// Starting down farther from home risks reaching the ground before the landing point.
+#define FP_RESCUE_DESCENT_START_M 5.0f
+
 static inline bool flightPlanActionSupported(uint8_t type)
 {
     if (waypointIsVtol(type)) {

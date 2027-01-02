@@ -383,7 +383,6 @@
 #define PARAM_NAME_TAILSITTER_KNIFE_EDGE_ANGLE "tailsitter_knife_edge_angle"
 #define PARAM_NAME_TAILSITTER_PILOT_ORIENTATION "tailsitter_pilot_orientation"
 #define PARAM_NAME_AP_VTOL_TRANSITION_DISTANCE "ap_vtol_transition_distance"
-#define PARAM_NAME_AP_TAILSITTER_CRASH_ANGLE "ap_tailsitter_crash_angle"
 #define PARAM_NAME_AP_TAILSITTER_THROTTLE_FLOOR "ap_tailsitter_throttle_floor"
 #define PARAM_NAME_AP_TAILSITTER_MAX_SINK_RATE "ap_tailsitter_max_sink_rate"
 #define PARAM_NAME_TAILSITTER_RATE_TO_HOVER "tailsitter_rate_to_hover"

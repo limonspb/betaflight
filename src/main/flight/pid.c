@@ -1402,12 +1402,6 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
         pidRuntime.inCrashRecoveryMode = false;
         BEEP_OFF;
     }
-#ifdef USE_ALTITUDE_HOLD
-    if (tailsitterLandingActive() && tailsitterLandingCrash(currentTimeUs, wasThrottleRaised())) {
-        setArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
-        disarm(DISARM_REASON_CRASH_PROTECTION);
-    }
-#endif
     navigationControlsRates = tailsitter.navigation;
     if (navigationControlsRates) {
         levelMode = LEVEL_MODE_RP;

@@ -33,20 +33,12 @@ extern "C" {
 #include "flight/position_estimator.h"
 #include "flight/tailsitter.h"
 #include "flight/tailsitter_landing.h"
-#include "pg/tailsitter.h"
-#include "sensors/acceleration.h"
 
 autopilotConfig_t autopilotConfig_System;
 bool autopilotIsLanding(void) { return tailsitterLandingRateCmS() > 0; }
 float autopilotLandingRateCmS(void) { return AP_HOVER_TOUCHDOWN_CM_S; }
 float autopilotLandingTargetAltitudeCm(void) { return getAltitudeCmControl() - 1; }
 uint16_t flightModeFlags;
-acc_t acc;
-tailsitterConfig_t tailsitterConfig_System;
-static bool tilted;
-static timeUs_t sample;
-timeUs_t imuAttitudeSampleTimeUs(void) { return sample; }
-bool tailsitterTiltExceeded(timeUs_t, uint8_t) { return tilted; }
 static positionEstimate3d_t estimate;
 static bool controlled, fresh, headingValid;
 bool positionEstimatorTakeUpdate(positionEstimatorConsumer_e consumer) { return fresh && consumer == POS_EST_CONSUMER_LANDING; }
@@ -78,8 +70,6 @@ protected:
         fresh = true;
         controlled = true;
         headingValid = true;
-        tailsitterConfigMutable()->crashAngleDeg = 0;
-        tilted = true;
         local = false;
         estimate = {};
         estimate.isValidXY = estimate.isValidZ = true;
@@ -89,7 +79,6 @@ protected:
     tailsitterLandingStatus_e tick(float sink = 30.0f)
     {
         now += 20000;
-        sample = acc.lastSampleUs = now;
         estimate.velocity.z = -sink;
         estimate.position.z -= sink * 0.02f;
         return tailsitterLandingUpdate(now, 0, 0.8f, &target);
@@ -132,98 +121,6 @@ TEST_F(TailContact, CapturedLandingTracksDriftAndPausesForLostGuidance)
     approach();
     EXPECT_TRUE(tailsitterLandingDescending(now));
     EXPECT_FALSE(tailsitterLandingIsEmergency());
-}
-
-TEST_F(TailContact, OnlyABrakeAfterDescentCanKeepProtection)
-{
-    tailsitterConfigMutable()->crashAngleDeg = 45;
-    estimate.position.z = 200;
-    estimate.isValidXY = false;
-    for (int i = 0; i < 12; ++i) {
-        tick(0);
-        EXPECT_FALSE(tailsitterLandingCrash(now, true)); // No descent yet.
-    }
-    estimate.isValidXY = true;
-    approach();
-    approach();
-    estimate.isValidXY = false;
-    quiet(65); // No quiet cutoff during a brake.
-    for (int i = 0; i <= 10; ++i) {
-        tick(0);
-        EXPECT_FALSE(tailsitterLandingDescending(now)); // No impact cutoff either.
-        EXPECT_EQ(i == 10, tailsitterLandingCrash(now, true));
-    }
-    tailsitterLandingPositionLost(now);
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-}
-
-TEST_F(TailContact, CrashNeedsContinuousFreshEvidence)
-{
-    approach();
-    EXPECT_FALSE(tailsitterLandingCrash(now, true)); // Explicitly disabled.
-    tailsitterConfigMutable()->crashAngleDeg = 45;
-    auto almostConfirmed = [&] {
-        for (int i = 0; i < 10; ++i) {
-            tick();
-            EXPECT_FALSE(tailsitterLandingCrash(now, true));
-        }
-        tick();
-    };
-    almostConfirmed();
-    tilted = false;
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    tilted = true;
-    almostConfirmed();
-    controlled = false;
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    controlled = true;
-    almostConfirmed();
-    estimate.isValidZ = false;
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    estimate.isValidZ = true;
-    almostConfirmed();
-    acc.lastSampleUs -= 26000;
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    almostConfirmed();
-    EXPECT_FALSE(tailsitterLandingCrash(now, false));
-    almostConfirmed();
-    sample -= 20000;
-    EXPECT_FALSE(tailsitterLandingCrash(now, true)); // Repeated sample, then a gap.
-    almostConfirmed();
-    EXPECT_TRUE(tailsitterLandingCrash(now, true));
-    tailsitterLandingReset();
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-}
-
-TEST_F(TailContact, ShortExcursionDoesNotCountTowardsTheNextTilt)
-{
-    tailsitterConfigMutable()->crashAngleDeg = 60;
-    approach();
-    for (int i = 0; i < 8; ++i) {
-        tick();
-        EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    }
-    tilted = false;
-    tick();
-    EXPECT_FALSE(tailsitterLandingCrash(now, true));
-    tilted = true;
-    for (int i = 0; i <= 10; ++i) {
-        tick();
-        EXPECT_EQ(i == 10, tailsitterLandingCrash(now, true));
-    }
-}
-
-TEST_F(TailContact, TiltDoesNotUseTheImpactHeightGate)
-{
-    estimate.position.z = 1200;
-    target = 12;
-    tailsitterConfigMutable()->crashAngleDeg = 45;
-    approach();
-    for (int i = 0; i <= 10; ++i) {
-        tick();
-        ASSERT_FALSE(isBelowLandingAltitude());
-        EXPECT_EQ(i == 10, tailsitterLandingCrash(now, true));
-    }
 }
 
 TEST_F(TailContact, StoppedSinkNeedsAContinuousSecond)
@@ -365,7 +262,6 @@ TEST_F(TailContact, FinalMetreUsesClearanceNotTheRampTarget)
     target = 10.7f;
     auto descend = [&] {
         now += 20000;
-        sample = acc.lastSampleUs = now;
         estimate.velocity.z = -30;
         EXPECT_EQ(TS_LANDING_DESCENDING, tailsitterLandingUpdate(now, 10, .8f, &target));
     };
